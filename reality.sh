@@ -62,11 +62,11 @@ MENU="Select an option:"
 #             vendors a six-based urllib3 that cannot even be imported on
 #             Python 3.12+.
 image[xray]="ghcr.io/xtls/xray-core:26.11.9"
-image[sing-box]="ghcr.io/sagernet/sing-box:v1.14.6"
-image[nginx]="nginx:1.30.6"
-image[certbot]="certbot/certbot:v5.10.0"
-image[haproxy]="haproxy:3.4.7"
-image[python]="python:3.15.2-alpine"
+image[sing-box]="ghcr.io/sagernet/sing-box:v1.14.8"
+image[nginx]="nginx:1.30.8"
+image[certbot]="certbot/certbot:v5.11.0"
+image[haproxy]="haproxy:3.4.9"
+image[python]="python:3.15.3-alpine"
 
 # Upstream project coordinates. The bot script and the update helper are pulled
 # from this repository instead of a third-party fork.
@@ -3202,7 +3202,10 @@ function upgrade {
     # The default proxy port moved from 8443 to 443, because the website now
     # shares that port. 8443 is the value every previous default install wrote,
     # so it is migrated once; any other port is a deliberate choice and stays.
-    if grep -qx 'port=8443' "${path[config]}"; then
+    # An explicit --port is deliberate too: without that guard a fresh
+    # "--port 8443" install was rewritten to 443 by the very next command, and
+    # the rebuilt stack then failed to bind 443 while the website owned it.
+    if [[ -z ${args[port]:-} ]] && grep -qx 'port=8443' "${path[config]}"; then
       sed -i 's|^port=8443$|port=443|' "${path[config]}"
       echo 'The default proxy port moved from 8443 to 443 (the website now shares it); port=8443 has been migrated. Pick another port from the menu if you prefer.'
     fi

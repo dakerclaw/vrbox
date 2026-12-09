@@ -311,11 +311,11 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reali
 | Component | Image | Registry |
 | --- | --- | --- |
 | xray engine | `ghcr.io/xtls/xray-core:26.11.9` | GHCR, published by XTLS |
-| sing-box engine | `ghcr.io/sagernet/sing-box:v1.14.6` | GHCR, published by SagerNet |
-| nginx | `nginx:1.30.6` | Docker Hub official library |
-| haproxy | `haproxy:3.4.7` | Docker Hub official library |
-| certbot | `certbot/certbot:v5.10.0` | Docker Hub, official certbot image |
-| Telegram bot base | `python:3.15.2-alpine` | Docker Hub official library |
+| sing-box engine | `ghcr.io/sagernet/sing-box:v1.14.8` | GHCR, published by SagerNet |
+| nginx | `nginx:1.30.8` | Docker Hub official library |
+| haproxy | `haproxy:3.4.9` | Docker Hub official library |
+| certbot | `certbot/certbot:v5.11.0` | Docker Hub, official certbot image |
+| Telegram bot base | `python:3.15.3-alpine` | Docker Hub official library |
 
 Every image is pinned to the newest **stable** release of its project, never to a
 floating tag such as `latest`, so two servers installed months apart run exactly
@@ -574,7 +574,24 @@ example `http_port` or the new `camouflage`) are added automatically, and the
 script copy inside the configuration directory is refreshed too. Note that the
 `http_port` factory value is now "unpublished": an old config that never wrote
 the key gets `off`, while an instance that named a port keeps it — an upgrade
-never closes an entry point behind your back.
+never closes an entry point behind your back. The old default `8443` is migrated
+to `443` once, but **not when this run passed `--port` explicitly**.
+
+## Release notes
+
+Newest first. **A pin-only change needs no data migration**: re-running the installer swaps the
+images and keeps the configuration and users in `/opt/reality`, so UUIDs, the Reality public key
+and the short id stay the same and existing client links keep working.
+
+| Date | Change |
+| --- | --- |
+| 2026-12-09 | Every image moved to its newest stable release: sing-box `v1.14.8`, nginx `1.30.8`, certbot `v5.11.0`, haproxy `3.4.9`, python `3.15.3-alpine`. xray stays at `26.11.9`, which is already upstream's latest. All patch-level; config format and client links unchanged. |
+| 2026-12-01 | sing-box `v1.14.4` → `v1.14.6` (the hysteria2 / tuic co-install was re-verified on it). |
+| 2026-11-20 | Added the same-port QUIC co-install: `--quic-transport hysteria2\|tuic` runs QUIC next to the main transport on the same port number (TCP + UDP). Added "Uninstall" as item 6 of the menu. |
+| 2026-11-12 | xray `26.10.31` → `26.11.9`; certbot bumped to `v5.10.0`; fixed `--check-update` for python (query by 3.x family, so a recently rebuilt older branch cannot look newer). |
+
+See the section above for the upgrade command. The `image[]` block at the top of `reality.sh` is the
+single source of truth; the image table under "Official sources only" must be updated with it.
 
 ## Uninstall
 

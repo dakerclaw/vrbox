@@ -265,11 +265,11 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reali
 | 组件 | 镜像 | 来源 |
 | --- | --- | --- |
 | xray 引擎 | `ghcr.io/xtls/xray-core:26.11.9` | GHCR，XTLS 官方发布 |
-| sing-box 引擎 | `ghcr.io/sagernet/sing-box:v1.14.6` | GHCR，SagerNet 官方发布 |
-| nginx | `nginx:1.30.6` | Docker Hub 官方 library |
-| haproxy | `haproxy:3.4.7` | Docker Hub 官方 library |
-| certbot | `certbot/certbot:v5.10.0` | Docker Hub 官方 certbot 镜像 |
-| Telegram 机器人基础镜像 | `python:3.15.2-alpine` | Docker Hub 官方 library |
+| sing-box 引擎 | `ghcr.io/sagernet/sing-box:v1.14.8` | GHCR，SagerNet 官方发布 |
+| nginx | `nginx:1.30.8` | Docker Hub 官方 library |
+| haproxy | `haproxy:3.4.9` | Docker Hub 官方 library |
+| certbot | `certbot/certbot:v5.11.0` | Docker Hub 官方 certbot 镜像 |
+| Telegram 机器人基础镜像 | `python:3.15.3-alpine` | Docker Hub 官方 library |
 
 每个镜像都钉在各自项目的**最新稳定版**上，不使用 `latest` 一类的浮动 tag，因此不同时间安装的
 两台服务器跑的是同一份代码。xray 从 v26.4 起的版本都被上游标记为 pre-release，所以这里取的是
@@ -526,6 +526,22 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reali
 重复执行安装脚本会保留原有配置，缺失的配置项（例如新引入的 `http_port`、`camouflage`）
 会自动补上，配置目录里的脚本副本也会一并刷新。注意 `http_port` 的出厂值已改为「不发布」：
 旧配置里**没写**这一项的实例会补成 `off`；显式写过端口的实例保持原值，不会被静默关掉。
+旧版默认的 `8443` 会被一次性迁移到 `443`，但**本次运行显式传了 `--port` 时不会迁移**。
+
+## 版本更新记录
+
+按时间倒序记录镜像钉版与主要功能变更。**只改钉版不需要迁移数据**：重跑一次安装脚本就会换上新镜像，
+`/opt/reality` 里的配置与用户原样保留，UUID、Reality 公钥、short id 都不会变，客户端链接继续有效。
+
+| 日期 | 变更 |
+| --- | --- |
+| 2026-12-09 | 镜像整体跟到各自最新稳定版：sing-box `v1.14.8`、nginx `1.30.8`、certbot `v5.11.0`、haproxy `3.4.9`、python `3.15.3-alpine`；xray 维持 `26.11.9`（上游最新即此版本）。全部为补丁级更新，配置格式与客户端链接不变。 |
+| 2026-12-01 | sing-box `v1.14.4` → `v1.14.6`（hysteria2 / tuic 叠加模式在 1.14.6 上复验通过）。 |
+| 2026-11-20 | 新增「同一端口叠加 QUIC」：`--quic-transport hysteria2\|tuic` 让 QUIC 与主传输共用同一个端口号（TCP + UDP）；管理菜单新增第 6 项卸载入口。 |
+| 2026-11-12 | xray `26.10.31` → `26.11.9`；certbot 升到 `v5.10.0`；修正 `--check-update` 的 python 比较逻辑（按 3.x 家族查询，避免被重建时间误导）。 |
+
+升级方法见上一节。`reality.sh` 顶部的 `image[]` 是唯一事实来源，本页「只使用官方源」的表格
+与它必须同时更新——两者的值始终一致。
 
 ## 卸载
 
