@@ -535,6 +535,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reali
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-11 | IPv6 与 BBR 状态行只在**首次安装**时打印，之后运行（`--show-user`、菜单、`--doctor` 等）不再重复；IPv6 探测与内核调优本身照常每次执行。 |
 | 2026-12-11 | sing-box `v1.14.9`（当日上游最新稳定版；GHCR 镜像已确认存在，含 amd64/arm64）。 |
 | 2026-12-09 | 镜像整体跟到各自最新稳定版：sing-box `v1.14.8`、nginx `1.30.8`、certbot `v5.11.0`、haproxy `3.4.9`、python `3.15.3-alpine`；xray 维持 `26.11.9`（上游最新即此版本）。全部为补丁级更新，配置格式与客户端链接不变。 |
 | 2026-12-01 | sing-box `v1.14.4` → `v1.14.6`（hysteria2 / tuic 叠加模式在 1.14.6 上复验通过）。 |

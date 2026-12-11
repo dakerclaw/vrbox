@@ -585,6 +585,7 @@ and the short id stay the same and existing client links keep working.
 
 | Date | Change |
 | --- | --- |
+| 2026-12-11 | The IPv6 and BBR status lines are printed on the **first install** only; later runs (`--show-user`, the menu, `--doctor`, ...) no longer repeat them, while the IPv6 probe and the kernel tuning still run every time. |
 | 2026-12-11 | sing-box `v1.14.9` (upstream's newest stable release as of today; the GHCR image was confirmed to exist for amd64/arm64). |
 | 2026-12-09 | Every image moved to its newest stable release: sing-box `v1.14.8`, nginx `1.30.8`, certbot `v5.11.0`, haproxy `3.4.9`, python `3.15.3-alpine`. xray stays at `26.11.9`, which is already upstream's latest. All patch-level; config format and client links unchanged. |
 | 2026-12-01 | sing-box `v1.14.4` → `v1.14.6` (the hysteria2 / tuic co-install was re-verified on it). |

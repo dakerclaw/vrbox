@@ -31,6 +31,12 @@ declare -A image
 # Host IPv6 snapshot: filled once per run by detect_ipv6/ensure_ipv6.
 ipv6_address=''
 ipv6_checked=false
+# True only when this run started without a configuration. The host
+# status lines (IPv6, BBR) are printed then, not on every later command.
+first_install=false
+# True only when this run started without a configuration. The host
+# status lines (IPv6, BBR) are printed then, not on every later command.
+first_install=false
 
 config_path="/opt/reality"
 compose_project='reality'
@@ -2616,10 +2622,13 @@ function detect_ipv6 {
       esac
       ;;
   esac
-  if [[ -n ${ipv6_address} ]]; then
-    echo "IPv6: ${ipv6_address}"
-  else
-    echo 'IPv6: none detected, client links will carry IPv4 only.'
+  # The snapshot is recorded either way; only a first install announces it.
+  if [[ ${first_install} == true ]]; then
+    if [[ -n ${ipv6_address} ]]; then
+      echo "IPv6: ${ipv6_address}"
+    else
+      echo 'IPv6: none detected, client links will carry IPv4 only.'
+    fi
   fi
   return 0
 }
@@ -4770,11 +4779,15 @@ EOF
     if [[ "$(current_qdisc)" == 'fq' ]]; then
       sysctl -qw net.core.default_qdisc=pfifo_fast >/dev/null 2>&1 || true
     fi
-    echo "BBR is disabled (congestion control: $(current_congestion_control), qdisc: $(current_qdisc))."
+    if [[ ${first_install} == true ]]; then
+      echo "BBR is disabled (congestion control: $(current_congestion_control), qdisc: $(current_qdisc))."
+    fi
     return 0
   fi
   if [[ "$(current_congestion_control)" == 'bbr' ]]; then
-    echo "BBR is enabled (congestion control: $(current_congestion_control), qdisc: $(current_qdisc))."
+    if [[ ${first_install} == true ]]; then
+      echo "BBR is enabled (congestion control: $(current_congestion_control), qdisc: $(current_qdisc))."
+    fi
   else
     echo "Warning: BBR was requested but is not active; the kernel reports \"$(current_congestion_control)\" as the congestion control."
   fi
@@ -5126,6 +5139,11 @@ fi
 # directly, so a server still using the old layout has to be migrated before any
 # of them runs.
 migrate_legacy_install
+# A run that starts without a configuration is a first install. The IPv6
+# and BBR lines repeat unchanged host facts, so they only belong in the
+# output of the run that actually creates the stack. config_path is read
+# directly: path[] is only filled later by generate_file_list.
+[[ -r ${config_path}/config ]] || first_install=true
 if [[ ${args[backup]} == true ]]; then
   if [[ -n ${args[backup_password]} ]]; then
     backup_url=$(backup "${args[backup_password]}")
