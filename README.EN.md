@@ -311,7 +311,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reali
 | Component | Image | Registry |
 | --- | --- | --- |
 | xray engine | `ghcr.io/xtls/xray-core:26.11.9` | GHCR, published by XTLS |
-| sing-box engine | `ghcr.io/sagernet/sing-box:v1.14.8` | GHCR, published by SagerNet |
+| sing-box engine | `ghcr.io/sagernet/sing-box:v1.14.9` | GHCR, published by SagerNet |
 | nginx | `nginx:1.30.8` | Docker Hub official library |
 | haproxy | `haproxy:3.4.9` | Docker Hub official library |
 | certbot | `certbot/certbot:v5.11.0` | Docker Hub, official certbot image |
@@ -585,6 +585,7 @@ and the short id stay the same and existing client links keep working.
 
 | Date | Change |
 | --- | --- |
+| 2026-12-11 | sing-box `v1.14.9` (upstream's newest stable release as of today; the GHCR image was confirmed to exist for amd64/arm64). |
 | 2026-12-09 | Every image moved to its newest stable release: sing-box `v1.14.8`, nginx `1.30.8`, certbot `v5.11.0`, haproxy `3.4.9`, python `3.15.3-alpine`. xray stays at `26.11.9`, which is already upstream's latest. All patch-level; config format and client links unchanged. |
 | 2026-12-01 | sing-box `v1.14.4` → `v1.14.6` (the hysteria2 / tuic co-install was re-verified on it). |
 | 2026-11-20 | Added the same-port QUIC co-install: `--quic-transport hysteria2\|tuic` runs QUIC next to the main transport on the same port number (TCP + UDP). Added "Uninstall" as item 6 of the menu. |

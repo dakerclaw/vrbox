@@ -265,7 +265,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reali
 | 组件 | 镜像 | 来源 |
 | --- | --- | --- |
 | xray 引擎 | `ghcr.io/xtls/xray-core:26.11.9` | GHCR，XTLS 官方发布 |
-| sing-box 引擎 | `ghcr.io/sagernet/sing-box:v1.14.8` | GHCR，SagerNet 官方发布 |
+| sing-box 引擎 | `ghcr.io/sagernet/sing-box:v1.14.9` | GHCR，SagerNet 官方发布 |
 | nginx | `nginx:1.30.8` | Docker Hub 官方 library |
 | haproxy | `haproxy:3.4.9` | Docker Hub 官方 library |
 | certbot | `certbot/certbot:v5.11.0` | Docker Hub 官方 certbot 镜像 |
@@ -535,6 +535,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reali
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-11 | sing-box `v1.14.9`（当日上游最新稳定版；GHCR 镜像已确认存在，含 amd64/arm64）。 |
 | 2026-12-09 | 镜像整体跟到各自最新稳定版：sing-box `v1.14.8`、nginx `1.30.8`、certbot `v5.11.0`、haproxy `3.4.9`、python `3.15.3-alpine`；xray 维持 `26.11.9`（上游最新即此版本）。全部为补丁级更新，配置格式与客户端链接不变。 |
 | 2026-12-01 | sing-box `v1.14.4` → `v1.14.6`（hysteria2 / tuic 叠加模式在 1.14.6 上复验通过）。 |
 | 2026-11-20 | 新增「同一端口叠加 QUIC」：`--quic-transport hysteria2\|tuic` 让 QUIC 与主传输共用同一个端口号（TCP + UDP）；管理菜单新增第 6 项卸载入口。 |
