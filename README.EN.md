@@ -577,6 +577,18 @@ the key gets `off`, while an instance that named a port keeps it — an upgrade
 never closes an entry point behind your back. The old default `8443` is migrated
 to `443` once, but **not when this run passed `--port` explicitly**.
 
+Re-running in an interactive terminal asks what to do when an installation is
+already there:
+
+1. **Upgrade**: keep the configuration and users, install the current version
+2. **Reinstall**: start over (users, the Reality key pair and the website are
+   deleted; it asks again before doing it)
+3. **Show links**: print the client links of the installed version
+
+Piped runs (`curl | bash`), runs with explicit settings and the Telegram bot are
+not asked: they print "this run upgrades it" and finish with
+`Upgrade finished successfully.`
+
 ## Release notes
 
 Newest first. **A pin-only change needs no data migration**: re-running the installer swaps the
@@ -585,6 +597,7 @@ and the short id stay the same and existing client links keep working.
 
 | Date | Change |
 | --- | --- |
+| 2026-12-12 | Re-running the installer with an installation already present asks in a terminal: upgrade (keep the configuration) / reinstall (start over) / show the installed version's client links. Non-interactive runs only say "this run upgrades it" and end with `Upgrade finished successfully.` |
 | 2026-12-11 | The IPv6 and BBR status lines are printed on the **first install** only; later runs (`--show-user`, the menu, `--doctor`, ...) no longer repeat them, while the IPv6 probe and the kernel tuning still run every time. |
 | 2026-12-11 | sing-box `v1.14.9` (upstream's newest stable release as of today; the GHCR image was confirmed to exist for amd64/arm64). |
 | 2026-12-09 | Every image moved to its newest stable release: sing-box `v1.14.8`, nginx `1.30.8`, certbot `v5.11.0`, haproxy `3.4.9`, python `3.15.3-alpine`. xray stays at `26.11.9`, which is already upstream's latest. All patch-level; config format and client links unchanged. |

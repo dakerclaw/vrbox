@@ -34,9 +34,8 @@ ipv6_checked=false
 # True only when this run started without a configuration. The host
 # status lines (IPv6, BBR) are printed then, not on every later command.
 first_install=false
-# True only when this run started without a configuration. The host
-# status lines (IPv6, BBR) are printed then, not on every later command.
-first_install=false
+# Set by the existing-install menu when the user asks for the client links.
+show_all_client_links=false
 
 config_path="/opt/reality"
 compose_project='reality'
@@ -1280,7 +1279,7 @@ function remove_compose_project {
   return 0
 }
 
-function uninstall {
+function remove_installation {
   # Releases before this one kept everything in /opt/reality-ezpz and ran their
   # containers under the compose project "reality-ezpz". Container names derive
   # from the project name, so a layout that is not torn down here keeps holding
@@ -1302,6 +1301,10 @@ function uninstall {
   # name behind would keep applying its BBR settings after reality is gone.
   rm -f '/etc/sysctl.d/99-reality.conf' '/etc/sysctl.d/99-reality-ezpz.conf'
   rm -rf "${config_path}" "${legacy_config_path}"
+}
+
+function uninstall {
+  remove_installation "$@"
   echo "Reality uninstalled successfully."
   exit 0
 }
@@ -3231,6 +3234,71 @@ function upgrade {
     warp_api "DELETE" "/reg/${warp_id}" "" "${warp_token}" >/dev/null 2>&1 || true
     rm -rf "${config_path}/warp"
   fi
+}
+
+# True when this run is a plain install or upgrade, i.e. no one-shot action
+# (view a user, backup, doctor, menu...) was requested. Only such a run should
+# announce that it is upgrading an existing installation.
+function is_install_run {
+  local key
+  for key in show_config list_users add_user delete_user backup restore doctor \
+    menu check_update server-config restart open_firewall uninstall help; do
+    if [[ -n ${args[${key}]:-} ]]; then
+      return 1
+    fi
+  done
+  return 0
+}
+
+# Kept as a function so the regression suite can pretend stdin is a terminal:
+# [[ -t 0 ]] cannot be stubbed any other way.
+function stdin_is_tty {
+  [[ -t 0 ]]
+}
+
+# Re-running the installer on an existing installation used to look like a
+# no-op: it printed "Command has been executed successfully!" without saying
+# that it had just upgraded the stack. An interactive install run now asks.
+# Piped runs (curl | bash), the bot and runs with explicit settings keep the
+# non-interactive path and only get the one-line notice.
+function existing_install_prompt {
+  local choice
+  local key
+  if [[ ! -r ${path[config]} ]] || ! is_install_run; then
+    return 0
+  fi
+  if ! stdin_is_tty; then
+    echo "Existing installation found in ${config_path}: this run upgrades it."
+    echo "Your users, keys and settings are kept."
+    return 0
+  fi
+  for key in "${!args[@]}"; do
+    if [[ ${key} != 'server' ]]; then
+      echo "Existing installation found in ${config_path}: this run upgrades it."
+      echo "Your users, keys and settings are kept."
+      return 0
+    fi
+  done
+  choice=$(ui_menu "Existing installation" \
+    "An installation already exists in ${config_path}. What do you want to do?" \
+    "1" "Upgrade: keep the current configuration and install the latest version" \
+    "2" "Reinstall: start over (users, keys and the website are deleted)" \
+    "3" "Show the client links of the installed version") || return 1
+  case ${choice} in
+    2)
+      if ! ui_yesno "Reinstall" "This deletes every user, the Reality key pair and the website. Continue?"; then
+        return 1
+      fi
+      remove_installation
+      # The stack is gone now, so this run is a first install again: the
+      # status lines print and the protocol prompt may ask again.
+      first_install=true
+      ;;
+    3)
+      show_all_client_links=true
+      ;;
+  esac
+  return 0
 }
 
 function main_menu {
@@ -5172,6 +5240,10 @@ if [[ -n ${args[restore]} ]]; then
   clear
 fi
 generate_file_list
+if ! existing_install_prompt; then
+  echo "Nothing was changed."
+  exit 0
+fi
 first_install_protocol_prompt
 install_packages
 if [[ ${args[check_update]} == true ]]; then
@@ -5253,6 +5325,15 @@ fi
 if [[ -n ${args[add_user]} ]]; then
   username="${args[add_user]}"
 fi
+# Option 3 of the existing-install menu: print every user's links and stop
+# without touching anything else.
+if [[ ${show_all_client_links} == true ]]; then
+  for user in "${!users[@]}"; do
+    echo "======== User: ${user} ========"
+    print_client_configuration "${user}"
+  done
+  exit 0
+fi
 if [[ -n $username ]]; then
   if [[ -n ${args[format]} && ${args[format]} != 'uri' ]]; then
     print_client_configuration_formatted "${username}"
@@ -5260,5 +5341,9 @@ if [[ -n $username ]]; then
     print_client_configuration "${username}"
   fi
 fi
-echo "Command has been executed successfully!"
+if [[ ${first_install} != true ]] && is_install_run; then
+  echo "Upgrade finished successfully."
+else
+  echo "Command has been executed successfully!"
+fi
 exit 0

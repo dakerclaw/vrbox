@@ -528,6 +528,15 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reali
 旧配置里**没写**这一项的实例会补成 `off`；显式写过端口的实例保持原值，不会被静默关掉。
 旧版默认的 `8443` 会被一次性迁移到 `443`，但**本次运行显式传了 `--port` 时不会迁移**。
 
+在交互式终端里重跑时，如果检测到已有安装，会先让你选择：
+
+1. **Upgrade**：保留现有配置与用户，升级到当前最新版本
+2. **Reinstall**：清空重装（用户、Reality 密钥和网站都会被删除，需要再次确认）
+3. **Show links**：显示已安装版本的客户端链接
+
+非交互运行（`curl | bash`、带参数的调用、Telegram 机器人）不会提问，只会提示
+「本次运行会升级已有安装」，结束时显示 `Upgrade finished successfully.`。
+
 ## 版本更新记录
 
 按时间倒序记录镜像钉版与主要功能变更。**只改钉版不需要迁移数据**：重跑一次安装脚本就会换上新镜像，
@@ -535,6 +544,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reali
 
 | 日期 | 变更 |
 | --- | --- |
+| 2026-12-12 | 重跑安装器时若已有安装，交互终端会先问：升级（保留配置）/ 重装（清空）/ 查看已安装版本的客户端链接；非交互运行仅提示「本次运行会升级」并以 `Upgrade finished successfully.` 结束。 |
 | 2026-12-11 | IPv6 与 BBR 状态行只在**首次安装**时打印，之后运行（`--show-user`、菜单、`--doctor` 等）不再重复；IPv6 探测与内核调优本身照常每次执行。 |
 | 2026-12-11 | sing-box `v1.14.9`（当日上游最新稳定版；GHCR 镜像已确认存在，含 amd64/arm64）。 |
 | 2026-12-09 | 镜像整体跟到各自最新稳定版：sing-box `v1.14.8`、nginx `1.30.8`、certbot `v5.11.0`、haproxy `3.4.9`、python `3.15.3-alpine`；xray 维持 `26.11.9`（上游最新即此版本）。全部为补丁级更新，配置格式与客户端链接不变。 |
