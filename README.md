@@ -135,6 +135,36 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.s
 bash /opt/vrbox/vrbox.sh --menu
 ```
 
+### Lightweight installer (`vrboxlite.sh`)
+
+A self-contained alternative for when Docker is not wanted: it installs the
+latest stable sing-box from GitHub, writes a VLESS + XTLS-Vision + REALITY
+configuration, runs it under systemd and prints the IPv4 (and, when available,
+IPv6) share links. Debian/Ubuntu only, no domain needed.
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrboxlite.sh)
+```
+
+It manages the installation afterwards too:
+
+```bash
+# node name, keys and share links
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrboxlite.sh) --info
+
+# stop and remove everything it installed
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrboxlite.sh) --uninstall
+
+# unattended install on another port with another camouflage site
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrboxlite.sh) \
+  -y --port 8443 --sni www.apple.com
+```
+
+Flags: `--sni`, `--port`, `--uuid`, `--sid`, `--name`, `--version`, `--mirror`,
+`--no-bbr`, `-y`, `--info`, `--uninstall`, `--help`. Its parameters are kept in
+`/etc/sing-box/.install-state`, so a re-run reuses the existing node instead of
+generating new keys.
+
 ---
 
 ## Port policy
@@ -602,6 +632,7 @@ and the short id stay the same and existing client links keep working.
 
 | Date | Change |
 | --- | --- |
+| 2026-12-12 | Added `vrboxlite.sh`, a Docker-free sing-box installer (VLESS + Vision + REALITY under systemd, with `--info`, `--uninstall` and unattended flags). |
 | 2026-12-12 | Project renamed to **VRbox**: repository `vrbox`, script `vrbox.sh`, install directory `/opt/vrbox`, compose project and network `vrbox`, kernel drop-in `/etc/sysctl.d/99-vrbox.conf`. Existing installs under `/opt/reality` are migrated automatically. The REALITY protocol and the `reality` TLS mode keep their names. |
 | 2026-12-12 | Re-running the installer with an installation already present asks in a terminal: upgrade (keep the configuration) / reinstall (start over) / show the installed version's client links. Non-interactive runs only say "this run upgrades it" and end with `Upgrade finished successfully.` |
 | 2026-12-11 | The IPv6 and BBR status lines are printed on the **first install** only; later runs (`--show-user`, the menu, `--doctor`, ...) no longer repeat them, while the IPv6 probe and the kernel tuning still run every time. |
