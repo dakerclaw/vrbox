@@ -182,6 +182,11 @@ Behaviour worth knowing:
   the engine byte for byte, everything else (a browser opening `https://<ip>`,
   any other host name) goes to nginx. In the default (`reality`) mode that site
   uses a self-signed certificate, so the first visit warns about it — expected.
+* `--ipv6-port <port>` publishes the IPv6 listener on its own host port while
+  `--port` keeps IPv4 (and the container port stays `443` for both). Use it on a
+  NAT host whose IPv4 is forwarded from another port, e.g. IPv4 `10401` and IPv6
+  `443`. It only changes the host mapping; the IPv6 client links then carry that
+  port. The interactive first install offers it when IPv6 was detected.
 * The proxy port and the website port must differ: `--port 443 --http-port 443`
   is refused.
 * `--http-port off` leaves the plain-HTTP listener off (it is the default);
@@ -387,7 +392,7 @@ RULESET_BASE_URL=https://rules.example.com/sing-box \
 ## Command line reference
 
 <details>
-<summary>Click to expand the full option table (29 options)</summary>
+<summary>Click to expand the full option table (30 options)</summary>
 
 | Option | Description |
 | --- | --- |
@@ -396,6 +401,7 @@ RULESET_BASE_URL=https://rules.example.com/sing-box \
 | `--camouflage <domain[:port]>` | Remote site unauthenticated probes are relayed to, in the `reality`/`shadowtls` modes (default `www.fastly.com`; port defaults to `443`) |
 | `--server <server>` | Public IP or domain of this machine; a domain is required for `letsencrypt` |
 | `--port <port>` | Proxy port, also used by the website over HTTPS (default `443`) |
+| `--ipv6-port <port\|off>` | Separate host port for the IPv6 listener (default `off`: both families use `--port`); only the host mapping changes, the container always listens on `443` |
 | `--http-port <port\|off>` | Host port of the plain-HTTP website served by nginx (default `off` = unpublished; pass a port to publish it) |
 | `-c, --core <xray\|sing-box>` | Engine (default `sing-box`) |
 | `--security <reality\|letsencrypt\|selfsigned>` | TLS mode (default `reality`) |
@@ -624,6 +630,7 @@ and the short id stay the same and existing client links keep working.
 
 | Date | Change |
 | --- | --- |
+| 2026-12-12 | Added `--ipv6-port`: a separate host port for the IPv6 listener while IPv4 keeps `--port` (the container port stays 443). For NAT hosts whose IPv4 is forwarded from another port. The interactive first install asks for it only when IPv6 was detected, and the IPv6 client links, `--doctor`, `--open-firewall` and the server summary follow it. |
 | 2026-12-12 | Added `vrboxlite.sh`, a Docker-free sing-box installer (VLESS + Vision + REALITY under systemd, with `--info`, `--uninstall` and unattended flags). |
 | 2026-12-12 | Removed the compatibility code for old installations: the installer no longer migrates `/opt/reality` or `/opt/reality-ezpz`, rewrites old config keys or moves a stored `port=8443` to `443`. It targets fresh installs on the current layout; `--uninstall` removes only `/opt/vrbox`. |
 | 2026-12-12 | Project renamed to **VRbox**: repository `vrbox`, script `vrbox.sh`, install directory `/opt/vrbox`, compose project and network `vrbox`, kernel drop-in `/etc/sysctl.d/99-vrbox.conf`. The REALITY protocol and the `reality` TLS mode keep their names. |

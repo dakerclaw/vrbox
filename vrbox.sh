@@ -119,6 +119,11 @@ defaults[camouflage]=www.fastly.com
 # which terminates TLS and serves ./website. See generate_haproxy_config.
 # Port 80 stays free: it is only bound by the letsencrypt mode.
 defaults[port]=443
+# Separate host port for the IPv6 listener. Empty shares the port above.
+# It only changes the host-side mapping (the container always listens on
+# 443): a NAT host whose IPv4 is forwarded from another port sets it, e.g.
+# IPv4 10401 and IPv6 443.
+defaults[ipv6_port]=""
 # Host port of the plain-HTTP side. It serves the local website out of
 # ./website (nginx), and in the letsencrypt mode it also carries the ACME
 # HTTP-01 challenge. It stays unpublished ("OFF") unless a port is asked for:
@@ -187,6 +192,7 @@ config_items=(
   "camouflage"
   "server"
   "port"
+  "ipv6_port"
   "http_port"
   "hysteria2_up"
   "hysteria2_down"
@@ -272,6 +278,8 @@ function show_help {
   echo "                            BBR is a kernel feature: this loads tcp_bbr/sch_fq and writes the matching sysctls,"
   echo "                            and is skipped with a warning on kernels that do not offer it (needs 4.9+)"
   echo "      --port <port>         Server port, shared by the proxy and the website (default: ${defaults[port]}; 80 is reserved for letsencrypt)"
+  echo "      --ipv6-port <port|off> Separate host port for the IPv6 listener (default: off - both families use --port)"
+  echo "                            Only the host mapping changes (the container always listens on 443); for NAT hosts whose IPv4 is forwarded from another port"
   echo "      --http-port <port|off> Host port of the local website served by nginx out of ./website, and the ACME challenge"
   echo "                            in the letsencrypt mode (default: ${defaults[http_port]} - unpublished; give a port to publish it)"
   echo "      --enable-warp <true|false> Enable or disable Cloudflare warp"
@@ -308,7 +316,7 @@ function show_help {
 
 function parse_args {
   local opts
-  opts=$(getopt -o t:d:ruc:mh --long transport:,domain:,camouflage:,server:,regenerate,default,restart,uninstall,enable-safenet:,enable-bbr:,port:,http-port:,warp-license:,enable-warp:,core:,core-version:,security:,menu,show-server-config,add-user:,list-users,show-user:,delete-user:,backup,restore:,backup-password:,enable-tgbot:,tgbot-token:,tgbot-admins:,harden-docker:,ss-port:,format:,dns-provider:,dns-credentials:,hysteria2-up:,hysteria2-down:,tuic-congestion:,quic-transport:,open-firewall,check-update,doctor,help -- "$@")
+  opts=$(getopt -o t:d:ruc:mh --long transport:,domain:,camouflage:,server:,regenerate,default,restart,uninstall,enable-safenet:,enable-bbr:,port:,ipv6-port:,http-port:,warp-license:,enable-warp:,core:,core-version:,security:,menu,show-server-config,add-user:,list-users,show-user:,delete-user:,backup,restore:,backup-password:,enable-tgbot:,tgbot-token:,tgbot-admins:,harden-docker:,ss-port:,format:,dns-provider:,dns-credentials:,hysteria2-up:,hysteria2-down:,tuic-congestion:,quic-transport:,open-firewall,check-update,doctor,help -- "$@")
   if [[ $? -ne 0 ]]; then
     return 1
   fi
@@ -423,6 +431,23 @@ function parse_args {
         if [[ ${args[port]} -eq 80 ]]; then
           echo "Invalid port number: 80 is reserved for the letsencrypt ACME challenge. Use another port (default: ${defaults[port]})."
           return 1
+        fi
+        shift 2
+        ;;
+      --ipv6-port)
+        args[ipv6_port]="$2"
+        if [[ ${args[ipv6_port],,} != 'off' ]]; then
+          if ! [[ ${args[ipv6_port]} =~ ${regex[port]} ]]; then
+            echo "Invalid IPv6 port number: ${args[ipv6_port]}"
+            return 1
+          elif ((args[ipv6_port] < 1 || args[ipv6_port] > 65535)); then
+            echo "IPv6 port number out of range: ${args[ipv6_port]}"
+            return 1
+          fi
+          if [[ ${args[ipv6_port]} -eq 80 ]]; then
+            echo "Invalid IPv6 port number: 80 is reserved for the letsencrypt ACME challenge."
+            return 1
+          fi
         fi
         shift 2
         ;;
@@ -1009,6 +1034,23 @@ function build_config {
       config[ss_key]=$(openssl rand -base64 16)
     fi
   fi
+  # Separate IPv6 host port: empty/OFF shares the main port, and a value equal
+  # to it would only make the compose file noisier.
+  if [[ ${config[ipv6_port],,} == 'off' ]]; then
+    config[ipv6_port]=""
+  fi
+  if [[ -n ${config[ipv6_port]:-} ]]; then
+    if [[ ! ${config[ipv6_port]} =~ ${regex[port]} ]] || (( config[ipv6_port] < 1 || config[ipv6_port] > 65535 )); then
+      echo "Invalid IPv6 port: ${config[ipv6_port]}"
+      exit 1
+    fi
+    if [[ ${config[ipv6_port]} == ${config[port]} ]]; then
+      config[ipv6_port]=""
+    elif [[ ${config[ipv6_port]} == ${config[http_port]} || ${config[ipv6_port]} == ${config[ss_port]} || ${config[ipv6_port]} == '80' ]]; then
+      echo "The IPv6 port (${config[ipv6_port]}) must differ from the HTTP port, the Shadowsocks port and 80."
+      exit 1
+    fi
+  fi
   # DNS-01 replaces the HTTP-01 challenge: no inbound port is needed and a
   # wildcard certificate becomes possible.
   if [[ ${config[dns_provider],,} == 'off' ]]; then
@@ -1465,8 +1507,14 @@ function generate_docker_compose {
   # A QUIC co-install publishes the same number on UDP: the main transport keeps
   # <port>/tcp, the second inbound answers QUIC on <port>/udp.
   if [[ ${config[transport]} == 'tuic' || ${config[transport]} == 'hysteria2' || ${config[quic_transport]:-OFF} != 'OFF' ]]; then
-    engine_ports="
+    if [[ -n ${config[ipv6_port]:-} ]]; then
+      engine_ports="
+    - \"0.0.0.0:${config[port]}:443/udp\"
+    - \"[::]:${config[ipv6_port]}:443/udp\""
+    else
+      engine_ports="
     - ${config[port]}:443/udp"
+    fi
   fi
   # Shadowsocks 2022 is plain TCP/UDP on a port of its own; it never goes through
   # haproxy, because it carries no TLS and therefore no SNI to split on.
@@ -1501,6 +1549,14 @@ ${nginx_tls_volumes}
   haproxy_depends="    depends_on:
     - engine
     - nginx"
+  # A bare "port:443" binds both families to the same host port. When IPv6 has
+  # a port of its own the two mappings are written out explicitly.
+  if [[ -n ${config[ipv6_port]:-} ]]; then
+    haproxy_ports="    - \"0.0.0.0:${config[port]}:443\"
+    - \"[::]:${config[ipv6_port]}:443\""
+  else
+    haproxy_ports="    - ${config[port]}:443"
+  fi
   if needs_certbot; then
     haproxy_depends="${haproxy_depends}
     - certbot"
@@ -1509,7 +1565,7 @@ ${nginx_tls_volumes}
     image: ${image[haproxy]}
 ${haproxy_depends}
     ports:
-    - ${config[port]}:443
+${haproxy_ports}
 ${haproxy_http_port}
     restart: always
     logging:
@@ -2636,8 +2692,12 @@ function ensure_ipv6 {
 # swapping that literal. A domain can resolve to anything, so it gets no twin.
 function resolve_link_ipv6 {
   ipv6_link_address=''
+  ipv6_link_port="${config[port]}"
   if [[ -n ${ipv6_address} && ${config[server]} =~ ${regex[ip]} ]]; then
     ipv6_link_address="${ipv6_address}"
+    if [[ -n ${config[ipv6_port]:-} ]]; then
+      ipv6_link_port="${config[ipv6_port]}"
+    fi
   fi
 }
 
@@ -2646,6 +2706,7 @@ function resolve_link_ipv6 {
 function quic_client_uri {
   local username=$1
   local host=${2:-${config[server]}}
+  local port=${3:-${config[port]}}
   local host_display="${host}"
   local password
   local insecure=1
@@ -2663,11 +2724,11 @@ function quic_client_uri {
   fi
   if [[ ${config[quic_transport]} == 'tuic' ]]; then
     printf 'tuic://%s:%s@%s:%s/?congestion_control=%s&udp_relay_mode=quic&allow_insecure=%s#%s-quic\n' \
-      "${users[${username}]}" "${password}" "${host_display}" "${config[port]}" \
+      "${users[${username}]}" "${password}" "${host_display}" "${port}" \
       "${config[tuic_congestion]}" "${insecure}" "${username}"
   else
     printf 'hy2://%s@%s:%s/?obfs=salamander&obfs-password=%s%s&insecure=%s#%s-quic\n' \
-      "${password}" "${host_display}" "${config[port]}" "${config[service_path]}" \
+      "${password}" "${host_display}" "${port}" "${config[service_path]}" \
       "$([[ -n ${config[hysteria2_up]} && -n ${config[hysteria2_down]} ]] && echo "&up=${config[hysteria2_up]}&down=${config[hysteria2_down]}" || true)" \
       "${insecure}" "${username}"
   fi
@@ -2680,7 +2741,8 @@ function quic_client_uri {
 function first_install_protocol_prompt {
   local key
   local profile
-  if [[ -r ${path[config]} || ! -t 0 ]]; then
+  local v6_port
+  if [[ -r ${path[config]} ]] || ! stdin_is_tty; then
     return 0
   fi
   for key in "${!args[@]}"; do
@@ -2688,6 +2750,9 @@ function first_install_protocol_prompt {
       return 0
     fi
   done
+  # The IPv6 port question below needs the detection result and the run would
+  # probe anyway, so probe now; ensure_ipv6 caches it for the rest of the run.
+  ensure_ipv6
   profile=$(ui_radiolist "Protocol" \
     "What should this server serve? reality and a QUIC protocol can share the same port number, because one is TCP and the other UDP." \
     "reality" \
@@ -2723,6 +2788,18 @@ function first_install_protocol_prompt {
       args[quic_transport]=OFF
       ;;
   esac
+  # Only hosts that really have IPv6 need the question. It changes the host
+  # mapping, not what the container serves.
+  if [[ -n ${ipv6_address} ]]; then
+    v6_port=$(ui_input "IPv6 Port" "IPv6 was detected (${ipv6_address}).\n\nEnter a separate host port for IPv6, or leave it empty to use ${args[port]:-${defaults[port]}} on both families.\n\nUse it when IPv4 is forwarded from another port by NAT, e.g. IPv4 10401 and IPv6 443." "") || v6_port=''
+    if [[ -n ${v6_port} ]]; then
+      if [[ ${v6_port} =~ ${regex[port]} ]] && ((v6_port >= 1 && v6_port <= 65535)) && [[ ${v6_port} != 80 ]]; then
+        args[ipv6_port]="${v6_port}"
+      else
+        message_box 'Invalid Port' "\"${v6_port}\" is not a usable port number; IPv6 will share the IPv4 port."
+      fi
+    fi
+  fi
 }
 
 function print_client_configuration {
@@ -2730,6 +2807,7 @@ function print_client_configuration {
   local client_config
   local client_config_ipv6
   local ipv6_link_address
+  local ipv6_link_port
   local ss_config=''
   local ss_config_ipv6=''
   local quic_config=''
@@ -2836,15 +2914,15 @@ function print_client_configuration {
   resolve_link_ipv6
   if [[ -n ${ipv6_link_address} ]]; then
     if [[ ${config[transport]} != 'shadowtls' ]]; then
-      client_config_ipv6=$(echo "$client_config" | sed "s/@${config[server]//./\\.}:/@[${ipv6_link_address}]:/" | sed "s/#${username}/#${username}-ipv6/")
+      client_config_ipv6=$(echo "$client_config" | sed "s/@${config[server]//./\\.}:${config[port]}/@[${ipv6_link_address}]:${ipv6_link_port}/" | sed "s/#${username}/#${username}-ipv6/")
     else
-      client_config_ipv6=$(echo "$client_config" | sed "s/\"server\":\"${config[server]//./\\.}\"/\"server\":\"${ipv6_link_address}\"/")
+      client_config_ipv6=$(echo "$client_config" | sed "s/\"server\":\"${config[server]//./\\.}\"/\"server\":\"${ipv6_link_address}\"/" | sed "s/\"server_port\":${config[port]}/\"server_port\":${ipv6_link_port}/")
     fi
     if [[ -n ${ss_config} ]]; then
       ss_config_ipv6=$(echo "$ss_config" | sed "s/@${config[server]//./\\.}:/@[${ipv6_link_address}]:/" | sed "s/#${username}-ss/#${username}-ss-ipv6/")
     fi
     if [[ -n ${quic_config} ]]; then
-      quic_config_ipv6=$(quic_client_uri "${username}" "${ipv6_link_address}")
+      quic_config_ipv6=$(quic_client_uri "${username}" "${ipv6_link_address}" "${ipv6_link_port}")
     fi
     echo ""
     echo "==================IPv6 Config======================"
@@ -3413,6 +3491,9 @@ function show_server_config {
   server_config=$server_config$'\n'"Domain SNI: ${config[domain]}"
   server_config=$server_config$'\n'"Camouflage Site: ${config[camouflage]}"
   server_config=$server_config$'\n'"Port: ${config[port]}"
+  if [[ -n ${config[ipv6_port]:-} ]]; then
+    server_config=$server_config$'\n'"IPv6 Port: ${config[ipv6_port]}"
+  fi
   if [[ ${config[http_port]} == 'OFF' ]]; then
     server_config=$server_config$'\n'"HTTP Port (website): OFF (unpublished)"
   else
@@ -4955,8 +5036,16 @@ function open_firewall {
   if needs_certbot && [[ -z ${config[dns_provider]} ]]; then
     tcp_ports+=('80')
   fi
+  local quic_udp=false
   if [[ ${config[transport]} == 'tuic' || ${config[transport]} == 'hysteria2' || ${config[quic_transport]:-OFF} != 'OFF' ]]; then
+    quic_udp=true
     udp_ports+=("${config[port]}")
+  fi
+  if [[ -n ${config[ipv6_port]:-} ]]; then
+    tcp_ports+=("${config[ipv6_port]}")
+    if [[ ${quic_udp} == true ]]; then
+      udp_ports+=("${config[ipv6_port]}")
+    fi
   fi
   if [[ -n ${config[ss_port]} ]]; then
     tcp_ports+=("${config[ss_port]}")
@@ -5025,14 +5114,24 @@ function doctor {
     echo "FAIL  nothing is listening on the proxy port ${config[port]}"
     problems=$((problems + 1))
   fi
+  if [[ -n ${config[ipv6_port]:-} ]]; then
+    if port_in_use "${config[ipv6_port]}"; then
+      echo "ok    IPv6 proxy port ${config[ipv6_port]} is listening"
+    else
+      echo "FAIL  nothing is listening on the IPv6 proxy port ${config[ipv6_port]}"
+      problems=$((problems + 1))
+    fi
+  fi
   # The QUIC co-install answers on the same port number over UDP. sing-box
   # binds the UDP socket itself, so the TCP probe above proves nothing about it.
   if [[ ${config[quic_transport]:-OFF} != 'OFF' ]]; then
-    if command -v ss >/dev/null 2>&1 && ss -lun 2>/dev/null | grep -q ":${config[port]} "; then
-      echo "ok    QUIC port ${config[port]}/udp is listening (${config[quic_transport]})"
-    else
-      echo "warn  nothing is listening on the QUIC port ${config[port]}/udp (${config[quic_transport]})"
-    fi
+    for check in "${config[port]}" ${config[ipv6_port]:+"${config[ipv6_port]}"}; do
+      if command -v ss >/dev/null 2>&1 && ss -lun 2>/dev/null | grep -q ":${check} "; then
+        echo "ok    QUIC port ${check}/udp is listening (${config[quic_transport]})"
+      else
+        echo "warn  nothing is listening on the QUIC port ${check}/udp (${config[quic_transport]})"
+      fi
+    done
   fi
   if command -v openssl >/dev/null 2>&1; then
     check=$(echo | timeout 10 openssl s_client -connect "127.0.0.1:${config[port]}" -servername "${config[domain]%%:*}" -tls1_3 2>/dev/null | grep -c 'TLSv1.3' || true)
@@ -5076,9 +5175,9 @@ function doctor {
   fi
   echo
   echo "Ports to allow in the provider firewall / security group:"
-  echo "  tcp: ${config[port]}$([[ ${config[http_port]} != 'OFF' ]] && echo " ${config[http_port]}" || true)$([[ ${config[security]} == 'letsencrypt' ]] && echo ' 80' || true)"
+  echo "  tcp: ${config[port]}$([[ -n ${config[ipv6_port]:-} ]] && echo " ${config[ipv6_port]}" || true)$([[ ${config[http_port]} != 'OFF' ]] && echo " ${config[http_port]}" || true)$([[ ${config[security]} == 'letsencrypt' ]] && echo ' 80' || true)"
   if [[ ${config[transport]} == 'tuic' || ${config[transport]} == 'hysteria2' || ${config[quic_transport]:-OFF} != 'OFF' ]]; then
-    echo "  udp: ${config[port]}"
+    echo "  udp: ${config[port]}$([[ -n ${config[ipv6_port]:-} ]] && echo " ${config[ipv6_port]}" || true)"
   fi
   echo
   if [[ ${problems} -eq 0 ]]; then
