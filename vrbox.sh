@@ -265,9 +265,8 @@ function show_help {
   echo "      --regenerate          Regenerate public and private keys"
   echo "      --default             Restore default configuration"
   echo "  -r  --restart             Restart services"
-  echo "  -u, --uninstall           Uninstall reality"
-  echo "                            Removes the stack and /opt/vrbox, plus an installation left by an older"
-  echo "                            release under /opt/reality-ezpz and the kernel tuning drop-in. Docker is kept."
+  echo "  -u, --uninstall           Uninstall VRbox"
+  echo "                            Removes the stack, /opt/vrbox and the kernel tuning drop-in. Docker is kept."
   echo "      --enable-safenet <true|false> Enable or disable safenet (blocking malware and adult content)"
   echo "      --enable-bbr <true|false> Enable or disable the BBR congestion control (default: ${defaults[bbr]})"
   echo "                            BBR is a kernel feature: this loads tcp_bbr/sch_fq and writes the matching sysctls,"
@@ -1280,32 +1279,18 @@ function remove_compose_project {
 }
 
 function remove_installation {
-  # Releases before this one kept everything in /opt/reality-ezpz and ran their
-  # containers under the compose project "reality-ezpz". Container names derive
-  # from the project name, so a layout that is not torn down here keeps holding
-  # 443/8080 and makes a later reinstall fail.
-  # Both layouts are removed outright rather than migrated: the single caller runs
-  # this before migrate_legacy_install, which would otherwise move the old tree
-  # into config_path and rewrite the kernel tuning drop-in only for all of it to be
-  # deleted right after - and would abort the uninstall if the move failed.
-  # The legacy path is a parameter only so the regression suite can point it at a
-  # scratch directory instead of the real /opt; the single caller omits it.
-  local legacy_config_path="${1:-/opt/reality-ezpz}"
-  local legacy_project='reality-ezpz'
+  # Containers are identified by their compose project label, so a project
+  # that is not torn down here would keep holding the proxy port.
   local entry
-  for entry in "${config_path}:${compose_project}" "${config_path}/tgbot:${tgbot_project}" \
-    "/opt/reality:reality" "/opt/reality/tgbot:${tgbot_project}" \
-    "${legacy_config_path}:${legacy_project}" "${legacy_config_path}/tgbot:${tgbot_project}"; do
+  for entry in "${config_path}:${compose_project}" "${config_path}/tgbot:${tgbot_project}"; do
     remove_compose_project "${entry%%:*}" "${entry##*:}"
   done
-  # The kernel tuning drop-in was renamed along with the project. Leaving either
-  # name behind would keep applying its BBR settings after reality is gone.
-  rm -f '/etc/sysctl.d/99-vrbox.conf' '/etc/sysctl.d/99-reality.conf' '/etc/sysctl.d/99-reality-ezpz.conf'
-  rm -rf "${config_path}" "${legacy_config_path}"
+  rm -f '/etc/sysctl.d/99-vrbox.conf'
+  rm -rf "${config_path}"
 }
 
 function uninstall {
-  remove_installation "$@"
+  remove_installation
   echo "VRbox uninstalled successfully."
   exit 0
 }
@@ -3147,94 +3132,12 @@ function print_client_configuration_formatted {
   esac
 }
 
-function migrate_legacy_install {
-  # Releases before this one kept everything in /opt/reality-ezpz. The tree is
-  # moved rather than copied because it holds the Reality key pair, the short id,
-  # the user list and the website; regenerating them would invalidate every
-  # client that is already configured.
-  #
-  # The containers of the old compose project are removed first: their names are
-  # derived from the project name (reality-ezpz-engine-1, ...), so the new
-  # project would otherwise fail to publish 443/8080 while the old ones keep
-  # holding those ports.
-  # The legacy path is a parameter only so the regression suite can point it at a
-  # scratch directory instead of the real /opt; the single caller omits it.
-  local legacy_config_path="${1:-/opt/reality-ezpz}"
-  local legacy_project="${2:-reality-ezpz}"
-  if [[ ! -e ${legacy_config_path}/config ]]; then
-    return 0
-  fi
-  if [[ -e ${config_path} ]]; then
-    echo "Warning: both ${legacy_config_path} and ${config_path} exist. Keeping ${config_path}; remove the old directory manually to silence this warning." >&2
-    return 0
-  fi
-  if command -v docker >/dev/null 2>&1; then
-    if docker compose >/dev/null 2>&1; then
-      docker compose --project-directory "${legacy_config_path}" -p "${legacy_project}" down --remove-orphans --timeout 2 >/dev/null 2>&1 || true
-    elif command -v docker-compose >/dev/null 2>&1; then
-      docker-compose --project-directory "${legacy_config_path}" -p "${legacy_project}" down --remove-orphans --timeout 2 >/dev/null 2>&1 || true
-    fi
-  fi
-  if ! mv "${legacy_config_path}" "${config_path}"; then
-    echo "Could not move ${legacy_config_path} to ${config_path}. Move it by hand (mv ${legacy_config_path} ${config_path}) and run this script again." >&2
-    exit 1
-  fi
-  # The kernel tuning drop-in was renamed as well. Leaving the old one behind
-  # would keep applying its BBR settings even after BBR has been switched off.
-  rm -f '/etc/sysctl.d/99-reality.conf' '/etc/sysctl.d/99-reality-ezpz.conf'
-  echo "An installation from an older release was found in ${legacy_config_path}: it has been moved to ${config_path}, and its containers are recreated under the new project name."
-  return 0
-}
-
 function upgrade {
-  local uuid
-  local warp_token
-  local warp_id
-  if [[ -e "${HOME}/reality/config" ]]; then
-    ${docker_cmd} --project-directory "${HOME}/reality" down --remove-orphans --timeout 2
-    mv -f "${HOME}/reality" ${config_path}
-  fi
-  uuid=$(grep '^uuid=' "${path[config]}" 2>/dev/null | cut -d= -f2 || true)
-  if [[ -n $uuid ]]; then
-    sed -i '/^uuid=/d' "${path[users]}"
-    echo "Reality=${uuid}" >> "${path[users]}"
-  fi
-  rm -f "${config_path}/xray.conf"
-  rm -f "${config_path}/singbox.conf"
+  # A project that is no longer running but still has a compose file on disk
+  # would leave containers behind that keep holding the proxy port, so it is
+  # torn down before the new stack starts.
   if ! ${docker_cmd} ls | grep ${compose_project} >/dev/null && [[ -r ${path[compose]} ]]; then
     ${docker_cmd} --project-directory ${config_path} down --remove-orphans --timeout 2
-  fi
-  if [[ -r ${path[config]} ]]; then
-    sed -i 's|transport=h2|transport=http|g' "${path[config]}"
-    sed -i 's|core=singbox|core=sing-box|g' "${path[config]}"
-    sed -i 's|security=tls-invalid|security=selfsigned|g' "${path[config]}"
-    sed -i 's|security=tls-valid|security=letsencrypt|g' "${path[config]}"
-    # Boolean settings used to be persisted as true/false in the config file.
-    # Normalise them to ON/OFF, otherwise every `== 'ON'` comparison silently
-    # evaluates to false after an upgrade.
-    sed -i 's|=true$|=ON|; s|=false$|=OFF|' "${path[config]}"
-    # The default proxy port moved from 8443 to 443, because the website now
-    # shares that port. 8443 is the value every previous default install wrote,
-    # so it is migrated once; any other port is a deliberate choice and stays.
-    # An explicit --port is deliberate too: without that guard a fresh
-    # "--port 8443" install was rewritten to 443 by the very next command, and
-    # the rebuilt stack then failed to bind 443 while the website owned it.
-    if [[ -z ${args[port]:-} ]] && grep -qx 'port=8443' "${path[config]}"; then
-      sed -i 's|^port=8443$|port=443|' "${path[config]}"
-      echo 'The default proxy port moved from 8443 to 443 (the website now shares it); port=8443 has been migrated. Pick another port from the menu if you prefer.'
-    fi
-  fi
-  for key in "${!path[@]}"; do
-    if [[ -d "${path[$key]}" ]]; then
-      rm -rf "${path[$key]}"
-    fi
-  done
-  if [[ -d "${config_path}/warp" ]]; then
-    ${docker_cmd} --project-directory ${config_path} -p ${compose_project} down --remove-orphans --timeout 2 || true
-    warp_token=$(cat ${config_path}/warp/reg.json | jq -r '.api_token')
-    warp_id=$(cat ${config_path}/warp/reg.json | jq -r '.registration_id')
-    warp_api "DELETE" "/reg/${warp_id}" "" "${warp_token}" >/dev/null 2>&1 || true
-    rm -rf "${config_path}/warp"
   fi
 }
 
@@ -5198,18 +5101,10 @@ if [[ $EUID -ne 0 ]]; then
     echo "This script must be run as root."
     exit 1
 fi
-# --uninstall runs before the migration on purpose: it removes the old layout
-# itself, so there is nothing to migrate, and migrating first would rewrite the
-# system for an installation that is about to be deleted. It sits after the root
-# check because it needs to stop containers and delete /opt.
+# It sits after the root check because it needs to stop containers and delete /opt.
 if [[ ${args[uninstall]} == true ]]; then
   uninstall
 fi
-# Deliberately early: --backup and --restore read the configuration directory
-# directly, so a server still using the old layout has to be migrated before any
-# of them runs.
-migrate_legacy_install '/opt/reality' 'reality'
-migrate_legacy_install '/opt/reality-ezpz' 'reality-ezpz'
 # A run that starts without a configuration is a first install. The IPv6
 # and BBR lines repeat unchanged host facts, so they only belong in the
 # output of the run that actually creates the stack. config_path is read

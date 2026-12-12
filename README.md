@@ -199,8 +199,6 @@ Behaviour worth knowing:
   the very same SNI, so nothing can tell them apart — `443` stays with the proxy
   and the website is only reachable on `--http-port` (unpublished by default;
   pass a port to enable it).
-* Upgrading from an older release migrates a stored `port=8443` (the old factory
-  default) to `443` and says so; any other custom port is left alone.
 
 ---
 
@@ -421,7 +419,7 @@ RULESET_BASE_URL=https://rules.example.com/sing-box \
 | `--restore <url\|file>` | Restore from a backup |
 | `--backup-password <password>` | Password-protect the backup |
 | `-m, --menu` | Open the management menu |
-| `-u, --uninstall` | Remove the stack and delete `/opt/vrbox`; an install left by an older release under `/opt/reality-ezpz` and the kernel tuning drop-in go too |
+| `-u, --uninstall` | Remove the stack, delete `/opt/vrbox` and the kernel tuning drop-in |
 | `-h, --help` | Show help |
 
 </details>
@@ -604,8 +602,7 @@ example `http_port` or the new `camouflage`) are added automatically, and the
 script copy inside the configuration directory is refreshed too. Note that the
 `http_port` factory value is now "unpublished": an old config that never wrote
 the key gets `off`, while an instance that named a port keeps it — an upgrade
-never closes an entry point behind your back. The old default `8443` is migrated
-to `443` once, but **not when this run passed `--port` explicitly**.
+never closes an entry point behind your back.
 
 Re-running in an interactive terminal asks what to do when an installation is
 already there:
@@ -619,11 +616,6 @@ Piped runs (`curl | bash`), runs with explicit settings and the Telegram bot are
 not asked: they print "this run upgrades it" and finish with
 `Upgrade finished successfully.`
 
-An installation made under the old name in `/opt/reality` is migrated
-automatically: the tree is moved to `/opt/vrbox`, its containers are recreated
-under the `vrbox` compose project, and the users, keys and website are kept. An
-even older `/opt/reality-ezpz` tree is handled the same way.
-
 ## Release notes
 
 Newest first. **A pin-only change needs no data migration**: re-running the installer swaps the
@@ -633,7 +625,8 @@ and the short id stay the same and existing client links keep working.
 | Date | Change |
 | --- | --- |
 | 2026-12-12 | Added `vrboxlite.sh`, a Docker-free sing-box installer (VLESS + Vision + REALITY under systemd, with `--info`, `--uninstall` and unattended flags). |
-| 2026-12-12 | Project renamed to **VRbox**: repository `vrbox`, script `vrbox.sh`, install directory `/opt/vrbox`, compose project and network `vrbox`, kernel drop-in `/etc/sysctl.d/99-vrbox.conf`. Existing installs under `/opt/reality` are migrated automatically. The REALITY protocol and the `reality` TLS mode keep their names. |
+| 2026-12-12 | Removed the compatibility code for old installations: the installer no longer migrates `/opt/reality` or `/opt/reality-ezpz`, rewrites old config keys or moves a stored `port=8443` to `443`. It targets fresh installs on the current layout; `--uninstall` removes only `/opt/vrbox`. |
+| 2026-12-12 | Project renamed to **VRbox**: repository `vrbox`, script `vrbox.sh`, install directory `/opt/vrbox`, compose project and network `vrbox`, kernel drop-in `/etc/sysctl.d/99-vrbox.conf`. The REALITY protocol and the `reality` TLS mode keep their names. |
 | 2026-12-12 | Re-running the installer with an installation already present asks in a terminal: upgrade (keep the configuration) / reinstall (start over) / show the installed version's client links. Non-interactive runs only say "this run upgrades it" and end with `Upgrade finished successfully.` |
 | 2026-12-11 | The IPv6 and BBR status lines are printed on the **first install** only; later runs (`--show-user`, the menu, `--doctor`, ...) no longer repeat them, while the IPv6 probe and the kernel tuning still run every time. |
 | 2026-12-11 | sing-box `v1.14.9` (upstream's newest stable release as of today; the GHCR image was confirmed to exist for amd64/arm64). |
@@ -653,10 +646,8 @@ bash /opt/vrbox/vrbox.sh --uninstall   # keeps the Docker packages
 
 `--uninstall` stops and removes every container this project created (engine, nginx, haproxy,
 certbot, telegram bot), then deletes the configuration directory and the kernel tuning drop-in
-`/etc/sysctl.d/99-vrbox.conf`; the images are kept. On a machine upgraded from an older release
-it also cleans up the old `/opt/reality` tree (with its `reality` compose project) and the
-`/opt/reality-ezpz` directory (with its `reality-ezpz` project), so nothing is left holding
-443/8080. It needs root; the Docker packages and `/etc/docker/daemon.json` are left alone.
+`/etc/sysctl.d/99-vrbox.conf`; the images are kept. It needs root; the Docker
+packages and `/etc/docker/daemon.json` are left alone.
 
 No flag needed either: `bash /opt/vrbox/vrbox.sh --menu` → main menu entry **6**,
 "Uninstall". It spells out what disappears (containers, users, keys, website, and client
