@@ -8,11 +8,11 @@
 #  输出   : 安装完成后打印 IPv4 分享链接；若存在公网 IPv6 同时输出 IPv6 链接
 #
 #  用法:
-#     bash vrbox.sh                 # 交互式安装 / 管理
-#     bash vrbox.sh --info          # 查看节点信息
-#     bash vrbox.sh --uninstall     # 卸载
-#     bash vrbox.sh -y --port 8443  # 全自动安装
-#     bash vrbox.sh --help          # 帮助
+#     bash vrboxlite.sh                 # 交互式安装 / 管理
+#     bash vrboxlite.sh --info          # 查看节点信息
+#     bash vrboxlite.sh --uninstall     # 卸载
+#     bash vrboxlite.sh -y --port 8443  # 全自动安装
+#     bash vrboxlite.sh --help          # 帮助
 # ==============================================================================
 
 set -uo pipefail
@@ -871,7 +871,7 @@ usage() {
 sing-box VLESS + REALITY + Vision 安装脚本 (Debian / Ubuntu)
 
 用法:
-  bash vrbox.sh [选项]
+  bash vrboxlite.sh [选项]
 
 选项:
   --sni <域名>        伪装域名 (默认 www.microsoft.com)
@@ -888,9 +888,9 @@ sing-box VLESS + REALITY + Vision 安装脚本 (Debian / Ubuntu)
   -h, --help          显示本帮助
 
 示例:
-  bash vrbox.sh
-  bash vrbox.sh --port 8443 --sni www.apple.com
-  bash vrbox.sh -y --port 443 --name "HK-01"
+  bash vrboxlite.sh
+  bash vrboxlite.sh --port 8443 --sni www.apple.com
+  bash vrboxlite.sh -y --port 443 --name "HK-01"
 USAGE
 }
 
