@@ -160,10 +160,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrboxli
   -y --port 8443 --sni www.apple.com
 ```
 
-Flags: `--sni`, `--port`, `--uuid`, `--sid`, `--name`, `--version`, `--mirror`,
-`--no-bbr`, `-y`, `--info`, `--uninstall`, `--help`. Its parameters are kept in
-`/etc/sing-box/.install-state`, so a re-run reuses the existing node instead of
-generating new keys.
+Flags: `--sni`, `--port`, `--ipv6-port`, `--uuid`, `--sid`, `--name`, `--version`,
+`--mirror`, `--no-bbr`, `-y`, `--info`, `--uninstall`, `--help`. Its parameters
+are kept in `/etc/sing-box/.install-state`, so a re-run reuses the existing node
+instead of generating new keys. When the host has a public IPv6 address, the
+interactive install also offers a separate IPv6 listen port (leave it empty to
+share the IPv4 port).
 
 ---
 

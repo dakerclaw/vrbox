@@ -12,6 +12,7 @@
 #     bash vrboxlite.sh --info          # 查看节点信息
 #     bash vrboxlite.sh --uninstall     # 卸载
 #     bash vrboxlite.sh -y --port 8443  # 全自动安装
+#     bash vrboxlite.sh --ipv6-port 443 # IPv6 单独监听端口(与 IPv4 不同时)
 #     bash vrboxlite.sh --help          # 帮助
 # ==============================================================================
 
@@ -33,8 +34,9 @@ HANDSHAKE_PORT="443"
 
 INTERACTIVE=1
 ASSUME_YES=0
+IPV6_PORT=""
 
-ARG_SNI=""; ARG_PORT=""; ARG_UUID=""; ARG_SID=""; ARG_NAME=""; ARG_VERSION=""; ARG_MIRROR=""
+ARG_SNI=""; ARG_PORT=""; ARG_IPV6_PORT=""; ARG_UUID=""; ARG_SID=""; ARG_NAME=""; ARG_VERSION=""; ARG_MIRROR=""
 ARG_NO_BBR=0
 MODE="auto"
 
@@ -299,6 +301,7 @@ collect_params() {
   local def_sni def_port def_uuid def_sid def_name
   def_sni="$(state_get SNI)";   [ -z "$def_sni" ]  && def_sni="$(conf_get server_name)"
   def_port="$(state_get PORT)"
+  def_v6port="$(state_get IPV6_PORT)"
   def_uuid="$(state_get UUID)"; [ -z "$def_uuid" ] && def_uuid="$(conf_get uuid)"
   def_sid="$(state_get SID)"
   def_name="$(state_get NAME)"
@@ -315,7 +318,7 @@ collect_params() {
   [ -n "$ARG_SID" ]  && def_sid="$ARG_SID"
   [ -n "$ARG_NAME" ] && def_name="$ARG_NAME"
 
-  local in_sni in_port in_uuid in_sid in_name
+  local in_sni in_port in_v6port h6 in_uuid in_sid in_name
 
   while :; do
     ask in_sni "伪装域名 SNI (dest)" "$def_sni"
@@ -345,6 +348,32 @@ collect_params() {
     fi
     break
   done
+
+  # IPv6 单独端口：先探测本机是否真的有公网 IPv6（离线检查，不联网），有才问，
+  # 且只在交互安装时问。留空 = 与 IPv4 共用端口；--ipv6-port off 可清除已存的值。
+  in_v6port="$def_v6port"
+  if [ -n "$ARG_IPV6_PORT" ]; then
+    case "$ARG_IPV6_PORT" in
+      off|OFF|none|0) in_v6port="" ;;
+      *)              in_v6port="$ARG_IPV6_PORT" ;;
+    esac
+  fi
+  h6="$(ipv6_exists)"
+  if [ "$INTERACTIVE" = "1" ] && [ -n "$h6" ]; then
+    ask in_v6port "IPv6 单独监听端口 (检测到 ${h6}，留空 = 与 IPv4 共用 ${in_port})" "$in_v6port"
+  fi
+  if [[ "$in_v6port" =~ ^[0-9]{1,5}$ ]]; then
+    in_v6port=$((10#$in_v6port))
+    if [ "$in_v6port" -lt 1 ] || [ "$in_v6port" -gt 65535 ]; then
+      warn "IPv6 端口无效，将共用 IPv4 端口"
+      in_v6port=""
+    elif [ "$in_v6port" = "$in_port" ]; then
+      in_v6port=""
+    fi
+  else
+    in_v6port=""
+  fi
+  IPV6_PORT="$in_v6port"
 
   while :; do
     ask in_uuid "用户 UUID" "$def_uuid"
@@ -389,6 +418,13 @@ generate_keys() {
 }
 
 # ------------------------------ 配置文件 --------------------------------------
+# 本机是否有公网 IPv6 地址（离线检查，NAT 机器也能识别）。有则输出地址。
+ipv6_exists() {
+  has ip || return 0
+  ip -6 addr show scope global 2>/dev/null | awk '/inet6 /{print $2}' | cut -d/ -f1 \
+    | grep -viE '^(fe80|fc[0-9a-f]{2}|fd[0-9a-f]{2}|::1)' | head -n1
+}
+
 # 系统启用 IPv6 且为双栈模式时监听 "::"，否则退回 "0.0.0.0"
 pick_listen_addr() {
   LISTEN_ADDR="0.0.0.0"
@@ -401,24 +437,14 @@ pick_listen_addr() {
   fi
 }
 
-write_config() {
-  local errf
-  mkdir -p "$CONF_DIR" "$DATA_DIR"
-  pick_listen_addr
-  errf="$(mktemp)" || die "无法创建临时文件"
-
-  cat > "$CONF_FILE" <<EOF
-{
-  "log": {
-    "level": "warn",
-    "timestamp": true
-  },
-  "inbounds": [
+# 单个 VLESS+REALITY inbound 的 JSON 片段，单监听与双监听共用
+inbound_block() { # <tag> <listen> <port>
+  cat <<EOF
     {
       "type": "vless",
-      "tag": "vless-reality",
-      "listen": "${LISTEN_ADDR}",
-      "listen_port": ${PORT},
+      "tag": "$1",
+      "listen": "$2",
+      "listen_port": $3,
       "tcp_fast_open": true,
       "users": [
         {
@@ -443,6 +469,32 @@ write_config() {
         }
       }
     }
+EOF
+}
+
+write_config() {
+  local errf inbounds
+  mkdir -p "$CONF_DIR" "$DATA_DIR"
+  errf="$(mktemp)" || die "无法创建临时文件"
+  if [ -n "$IPV6_PORT" ] && [ "$IPV6_PORT" != "$PORT" ]; then
+    # 两个监听：IPv4 在 $PORT，IPv6 在 $IPV6_PORT。sing-box 没有 ipv6_only，
+    # "::" 为双栈，端口不同时 IPv4 也能连到 IPv6 端口，不影响使用。
+    LISTEN_ADDR="0.0.0.0"
+    inbounds="$(inbound_block 'vless-reality-ipv4' '0.0.0.0' "$PORT"),
+$(inbound_block 'vless-reality-ipv6' '::' "$IPV6_PORT")"
+  else
+    pick_listen_addr
+    inbounds="$(inbound_block 'vless-reality' "$LISTEN_ADDR" "$PORT")"
+  fi
+
+  cat > "$CONF_FILE" <<EOF
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "inbounds": [
+${inbounds}
   ],
   "outbounds": [
     {
@@ -470,6 +522,7 @@ save_state() {
 VERSION=${VERSION}
 SNI=${SNI}
 PORT=${PORT}
+IPV6_PORT=${IPV6_PORT}
 UUID=${UUID}
 SID=${SHORT_ID}
 NAME=${NODE_NAME}
@@ -665,11 +718,11 @@ urlencode() {
 }
 
 build_share_link() {
-  local host="$1" name_enc h
+  local host="$1" port="${2:-$PORT}" name_enc h
   name_enc="$(urlencode "$NODE_NAME")"
   h="$(url_host "$host")"
   printf 'vless://%s@%s:%s?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp&headerType=none#%s' \
-    "$UUID" "$h" "$PORT" "$SNI" "$PUBLIC_KEY" "$SHORT_ID" "$name_enc"
+    "$UUID" "$h" "$port" "$SNI" "$PUBLIC_KEY" "$SHORT_ID" "$name_enc"
 }
 
 # ------------------------------ 结果输出 --------------------------------------
@@ -682,6 +735,7 @@ show_result() {
   title "节点部署完成"
   printf '  %s内核版本%s : sing-box v%s\n' "$C_BLD" "$C_RST" "$VERSION"
   printf '  %s端口%s     : %s\n'     "$C_BLD" "$C_RST" "$PORT"
+  [ -n "$IPV6_PORT" ] && printf '  %sIPv6 端口%s : %s\n' "$C_BLD" "$C_RST" "$IPV6_PORT"
   printf '  %sUUID%s     : %s\n'     "$C_BLD" "$C_RST" "$UUID"
   printf '  %sSNI%s      : %s\n'     "$C_BLD" "$C_RST" "$SNI"
   printf '  %sShort ID%s : %s\n'     "$C_BLD" "$C_RST" "$SHORT_ID"
@@ -702,7 +756,7 @@ show_result() {
   # ---- IPv6 分享链接 ----
   if [ -n "$ip6" ]; then
     printf '\n%s【IPv6 分享链接】%s\n' "$C_BLD" "$C_GRN"
-    link6="$(build_share_link "$ip6")"
+    link6="$(build_share_link "$ip6" "${IPV6_PORT:-$PORT}")"
     printf '%s\n' "$link6"
   else
     link6=""
@@ -715,6 +769,7 @@ show_result() {
     echo "生成时间   : $(date '+%Y-%m-%d %H:%M:%S')"
     echo "内核版本   : sing-box v${VERSION}"
     echo "端口       : ${PORT}"
+    [ -n "$IPV6_PORT" ] && echo "IPv6 端口  : ${IPV6_PORT}"
     echo "UUID       : ${UUID}"
     echo "SNI        : ${SNI}"
     echo "Short ID   : ${SHORT_ID}"
@@ -779,6 +834,8 @@ show_info() {
   PRIVATE_KEY="$(state_get PRIVATE_KEY)"
 
   [ -z "$PORT" ] && PORT="$(grep -m1 -oE '"listen_port"[[:space:]]*:[[:space:]]*[0-9]+' "$CONF_FILE" 2>/dev/null | grep -oE '[0-9]+$')"
+  IPV6_PORT="$(state_get IPV6_PORT)"
+  [ -z "$IPV6_PORT" ] && IPV6_PORT="$(grep -oE '"listen_port"[[:space:]]*:[[:space:]]*[0-9]+' "$CONF_FILE" 2>/dev/null | grep -oE '[0-9]+$' | sed -n '2p')"
   [ -z "$PUBLIC_KEY" ] && warn "未找到公钥记录，建议重新安装以生成新密钥对"
 
   show_result
@@ -800,6 +857,7 @@ do_install() {
   install_service
   start_and_verify || die "服务启动失败，请检查日志"
   open_firewall "$PORT"
+  [ -n "$IPV6_PORT" ] && open_firewall "$IPV6_PORT"
   if [ "$ARG_NO_BBR" = "1" ]; then
     info "已按 --no-bbr 跳过 BBR 配置"
   else
@@ -813,8 +871,9 @@ do_uninstall() {
   title "卸载 sing-box"
   [ -f "$STATE_FILE" ] || [ -x "$BIN_PATH" ] || { info "未检测到 sing-box 安装"; return 0; }
 
-  local p=""
+  local p="" p6="" pp
   p="$(state_get PORT)"
+  p6="$(state_get IPV6_PORT)"
   [ -z "$p" ] && p="$(grep -m1 -oE '"listen_port"[[:space:]]*:[[:space:]]*[0-9]+' "$CONF_FILE" 2>/dev/null | grep -oE '[0-9]+$')"
 
   confirm "确认卸载 sing-box 并删除全部配置" "n" || { info "已取消"; return 0; }
@@ -827,10 +886,15 @@ do_uninstall() {
   rm -rf "$CONF_DIR" "$DATA_DIR" "$BIN_PATH"
   rm -f /etc/sysctl.d/99-singbox-bbr.conf /etc/modules-load.d/sing-box-bbr.conf
 
-  if [ -n "$p" ] && has ufw && ufw status 2>/dev/null | grep -q "Status: active"; then
-    ufw delete allow "${p}/tcp" >/dev/null 2>&1 || true
-  elif [ -n "$p" ] && has firewall-cmd && firewall-cmd --state >/dev/null 2>&1; then
-    firewall-cmd --permanent --remove-port="${p}/tcp" >/dev/null 2>&1 || true
+  for pp in $p $p6; do
+    [ -n "$pp" ] || continue
+    if has ufw && ufw status 2>/dev/null | grep -q "Status: active"; then
+      ufw delete allow "${pp}/tcp" >/dev/null 2>&1 || true
+    elif has firewall-cmd && firewall-cmd --state >/dev/null 2>&1; then
+      firewall-cmd --permanent --remove-port="${pp}/tcp" >/dev/null 2>&1 || true
+    fi
+  done
+  if has firewall-cmd && firewall-cmd --state >/dev/null 2>&1; then
     firewall-cmd --reload >/dev/null 2>&1 || true
   fi
 
@@ -876,6 +940,7 @@ sing-box VLESS + REALITY + Vision 安装脚本 (Debian / Ubuntu)
 选项:
   --sni <域名>        伪装域名 (默认 www.microsoft.com)
   --port <端口>       监听端口 (默认 443)
+  --ipv6-port <端口|off>  IPv6 单独监听端口 (默认与 --port 相同；off 清除；NAT 机器可让 IPv4/IPv6 各用各的)
   --uuid <UUID>       用户 UUID (默认自动生成)
   --sid <HEX>         Short ID，1-16 位十六进制 (默认自动生成)
   --name <名称>       节点备注名称 (默认 VLESS-Reality)
@@ -899,6 +964,7 @@ parse_args() {
     case "$1" in
       --sni)           ARG_SNI="${2:-}"; shift 2 ;;
       --port)          ARG_PORT="${2:-}"; shift 2 ;;
+      --ipv6-port)     ARG_IPV6_PORT="${2:-}"; shift 2 ;;
       --uuid)          ARG_UUID="${2:-}"; shift 2 ;;
       --sid|--shortid) ARG_SID="${2:-}"; shift 2 ;;
       --name)          ARG_NAME="${2:-}"; shift 2 ;;
