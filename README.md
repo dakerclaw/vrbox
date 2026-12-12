@@ -1,11 +1,11 @@
-# reality
+# VRbox
 
 
 
 Install and configure VLESS (Reality / TLS), TUIC, hysteria2 and ShadowTLS on your
 Linux server with a single command.
 
-`reality` builds a Docker Compose stack (sing-box or xray engine) in front of a
+`vrbox` builds a Docker Compose stack (sing-box or xray engine) in front of a
 TLS-terminating proxy, generates the client configuration and QR codes, and gives
 you a conversational text menu plus an optional Telegram bot to manage users.
 
@@ -80,18 +80,18 @@ with three design rules on top of the upstream feature set:
 ## Quick start
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh)
 ```
 
-The installer writes everything to `/opt/reality`, starts the stack, prints
+The installer writes everything to `/opt/vrbox`, starts the stack, prints
 the first client configuration and opens the management menu on demand. It also
-places **a copy of this script itself at `/opt/reality/reality.sh`**, which is what
+places **a copy of this script itself at `/opt/vrbox/vrbox.sh`**, which is what
 every later management command runs; because that copy lives in the configuration
 directory, each run refreshes it to the current version. This has nothing to do
 with the Telegram bot being enabled — the bot merely mounts the same directory.
 
 **The first install asks which protocol to serve**, but only when the script is
-run directly from a terminal (`bash reality.sh`), no configuration exists yet and
+run directly from a terminal (`bash vrbox.sh`), no configuration exists yet and
 no flag was given. The choices are `reality`, `reality + hysteria2`,
 `reality + tuic`, `hysteria2` and `tuic`. A piped `curl | bash` (stdin is not a
 terminal), CI, the bot, or any explicit flag skips the prompt and installs from
@@ -101,38 +101,38 @@ Common invocations:
 
 ```bash
 # plain install with defaults (reality, sing-box, 443 shared by proxy and site)
-bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh)
 
 # name the remote site the camouflage falls back to (also becomes the SNI)
-bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh) \
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh) \
   --camouflage www.microsoft.com
 
 # pick your own proxy port (the website stays on the shared 443)
-bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh) \
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh) \
   --port 2087
 
 # publish the plain-HTTP website entry point when you need one
-bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh) \
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh) \
   --http-port 8080
 
 # letsencrypt certificate (this mode is the only one that binds port 80)
-bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh) \
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh) \
   --security letsencrypt --server vpn.example.com
 
 # reality plus hysteria2 on the same port: 443/tcp reality, 443/udp hysteria2
-bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh) \
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh) \
   --quic-transport hysteria2
-bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh) \
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh) \
   --quic-transport tuic
 
 # TUIC / hysteria2 on their own (QUIC over UDP): no domain needed, a self-signed cert is enough
-bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh) \
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh) \
   --transport hysteria2 --security selfsigned
-bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh) \
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh) \
   --transport tuic --security selfsigned
 
 # open the management menu later
-bash /opt/reality/reality.sh --menu
+bash /opt/vrbox/vrbox.sh --menu
 ```
 
 ---
@@ -221,11 +221,11 @@ Two different jobs, deliberately kept apart:
 
 ```bash
 # camouflage = www.microsoft.com, proxy and site share 443 (plain HTTP off)
-bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh) \
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh) \
   --camouflage www.microsoft.com
 
 # serve your own site: drop files into the docroot, nothing else to do
-ls /opt/reality/config/website
+ls /opt/vrbox/config/website
 ```
 
 Notes:
@@ -245,7 +245,7 @@ Notes:
 * Upgrading from a version without `--camouflage` carries the old `domain` value
   over to it, so the fallback target does not change under your feet.
 * The first run writes a neutral placeholder page to
-  `/opt/reality/config/website/index.html`. **An existing file is never
+  `/opt/vrbox/config/website/index.html`. **An existing file is never
   overwritten** — put your own site there and it survives upgrades.
 * In the `reality`/`shadowtls` modes only connections carrying the camouflage SNI
   reach the engine; opening the server by IP (or with any other host name) gives
@@ -253,7 +253,7 @@ Notes:
   SNI still shows the remote site — which is exactly what an active probe should
   see.
 * To replace the self-signed certificate on `443`, write the full chain and the
-  key to `/opt/reality/config/certificate/server.crt` and `server.key`, then
+  key to `/opt/vrbox/config/certificate/server.crt` and `server.key`, then
   restart the nginx container.
 
 ---
@@ -274,10 +274,10 @@ So for a plain IP-only box there is nothing to name at all:
 
 ```bash
 # reality + sing-box, camouflage defaults to www.fastly.com — nothing to supply
-bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh)
 
 # still no domain, but choose what a probe will see instead
-bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh) \
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh) \
   --camouflage www.microsoft.com
 ```
 
@@ -321,7 +321,7 @@ Every image is pinned to the newest **stable** release of its project, never to 
 floating tag such as `latest`, so two servers installed months apart run exactly
 the same code. For xray, everything from v26.4 on is flagged pre-release
 upstream, so the last official release is pinned instead. When bumping an image,
-change `image[]` at the top of `reality.sh` and this table together.
+change `image[]` at the top of `vrbox.sh` and this table together.
 
 The engine container always runs with an explicit `command`
 (`run -c /etc/<core>/config.json`), so the deployment does not depend on an
@@ -331,7 +331,7 @@ Other sources:
 
 * Docker is installed from `https://get.docker.com`, Compose from the official
   `docker/compose` GitHub release.
-* `tgbot.py` and the copy of this script placed in `/opt/reality` are pulled
+* `tgbot.py` and the copy of this script placed in `/opt/vrbox` are pulled
   from this repository; the bot prefers the local copy and only downloads when it
   is missing.
 * Route rule sets come from SagerNet's official `sing-geosite` repository. The
@@ -351,7 +351,7 @@ Two network dependencies are not first-party and can be redirected:
 ```bash
 BACKUP_UPLOAD_URL=https://files.example.com/upload \
 RULESET_BASE_URL=https://rules.example.com/sing-box \
-  bash /opt/reality/reality.sh
+  bash /opt/vrbox/vrbox.sh
 ```
 
 ---
@@ -391,7 +391,7 @@ RULESET_BASE_URL=https://rules.example.com/sing-box \
 | `--restore <url\|file>` | Restore from a backup |
 | `--backup-password <password>` | Password-protect the backup |
 | `-m, --menu` | Open the management menu |
-| `-u, --uninstall` | Remove the stack and delete `/opt/reality`; an install left by an older release under `/opt/reality-ezpz` and the kernel tuning drop-in go too |
+| `-u, --uninstall` | Remove the stack and delete `/opt/vrbox`; an install left by an older release under `/opt/reality-ezpz` and the kernel tuning drop-in go too |
 | `-h, --help` | Show help |
 
 </details>
@@ -402,7 +402,7 @@ RULESET_BASE_URL=https://rules.example.com/sing-box \
 
 ## Management menu
 
-`bash /opt/reality/reality.sh --menu` opens a plain-text menu: every entry is
+`bash /opt/vrbox/vrbox.sh --menu` opens a plain-text menu: every entry is
 numbered and you pick one by typing its number, so it needs no cursor keys and
 works the same on a mobile SSH client as on a desktop terminal.
 
@@ -421,10 +421,10 @@ works the same on a mobile SSH client as on a desktop terminal.
 ## User management
 
 ```bash
-bash /opt/reality/reality.sh --add-user john
-bash /opt/reality/reality.sh --show-user john   # client link + QR code
-bash /opt/reality/reality.sh --list-users
-bash /opt/reality/reality.sh --delete-user john
+bash /opt/vrbox/vrbox.sh --add-user john
+bash /opt/vrbox/vrbox.sh --show-user john   # client link + QR code
+bash /opt/vrbox/vrbox.sh --list-users
+bash /opt/vrbox/vrbox.sh --delete-user john
 ```
 
 Usernames must be alphanumeric (`A-Z`, `a-z`, `0-9`).
@@ -432,13 +432,13 @@ Usernames must be alphanumeric (`A-Z`, `a-z`, `0-9`).
 ## Telegram bot
 
 ```bash
-bash /opt/reality/reality.sh \
+bash /opt/vrbox/vrbox.sh \
   --enable-tgbot true \
   --tgbot-token 123456789:AA... \
   --tgbot-admins your_telegram_username,123456789
 ```
 
-The bot runs in its own container, mounts `/opt/reality` and executes the
+The bot runs in its own container, mounts `/opt/vrbox` and executes the
 locally mounted copy of this script with an argv list — a username coming from a
 button can never be interpreted as a shell command. The only command is `/start`,
 which lists the three buttons; viewing, adding and deleting users go through that
@@ -493,24 +493,24 @@ Three things worth knowing:
 2. **Renaming means updating the list.** The list is injected into the container as
    the `BOT_ADMIN` environment variable, so re-running the configuration is required
    for it to take effect. With a numeric id there is nothing to update.
-3. **The management menu configures it too.** `bash /opt/reality/reality.sh --menu` →
+3. **The management menu configures it too.** `bash /opt/vrbox/vrbox.sh --menu` →
    "Telegram Bot" accepts both forms in its input box.
 
 ## Cloudflare WARP
 
 ```bash
-bash /opt/reality/reality.sh --enable-warp true
-bash /opt/reality/reality.sh --enable-warp true --warp-license XXXXXXXX-XXXXXXXX-XXXXXXXX
+bash /opt/vrbox/vrbox.sh --enable-warp true
+bash /opt/vrbox/vrbox.sh --enable-warp true --warp-license XXXXXXXX-XXXXXXXX-XXXXXXXX
 ```
 
 Registration creates a free WARP device against Cloudflare, stores the device id,
 token, client id, interface addresses and the locally generated private key in
-`/opt/reality/config`, and uses the device as the engine's outbound. Turning
+`/opt/vrbox/config`, and uses the device as the engine's outbound. Turning
 WARP off deletes the device on Cloudflare's side.
 
 ## Kernel tuning and BBR
 
-Every run writes `/etc/sysctl.d/99-reality.conf` and applies it, so the
+Every run writes `/etc/sysctl.d/99-vrbox.conf` and applies it, so the
 tuning survives reboots by being a normal sysctl drop-in. On top of the socket
 buffer, backlog and conntrack values, **BBR is enabled by default**:
 
@@ -524,7 +524,7 @@ installer loads `tcp_bbr` and `sch_fq` and writes the two keys. What it does *no
 do is pretend: the state is read back from `/proc` and reported.
 
 ```
-$ bash /opt/reality/reality.sh --show-server-config
+$ bash /opt/vrbox/vrbox.sh --show-server-config
 ...
 BBR: ON (kernel: bbr, qdisc: fq)
 ```
@@ -544,8 +544,8 @@ additionally advertises `congestion_control=bbr` in its QUIC configuration, whic
 is a client-side transport setting and is independent of this.
 
 ```bash
-bash /opt/reality/reality.sh --enable-bbr false   # turn it off
-bash /opt/reality/reality.sh --enable-bbr true    # turn it back on
+bash /opt/vrbox/vrbox.sh --enable-bbr false   # turn it off
+bash /opt/vrbox/vrbox.sh --enable-bbr true    # turn it back on
 ```
 
 ---
@@ -554,19 +554,19 @@ bash /opt/reality/reality.sh --enable-bbr true    # turn it back on
 
 ```bash
 # upload an encrypted archive, prints a URL
-bash /opt/reality/reality.sh --backup --backup-password 'a strong password'
+bash /opt/vrbox/vrbox.sh --backup --backup-password 'a strong password'
 
 # restore on this or another machine
-bash /opt/reality/reality.sh --restore <url-or-path> --backup-password 'a strong password'
+bash /opt/vrbox/vrbox.sh --restore <url-or-path> --backup-password 'a strong password'
 ```
 
-The archive contains the user list and `/opt/reality/config`. Always use a
+The archive contains the user list and `/opt/vrbox/config`. Always use a
 password: without one the archive is a plain zip of your keys.
 
 ## Upgrade
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh)
 ```
 
 Re-running the installer keeps the existing configuration; missing keys (for
@@ -589,14 +589,20 @@ Piped runs (`curl | bash`), runs with explicit settings and the Telegram bot are
 not asked: they print "this run upgrades it" and finish with
 `Upgrade finished successfully.`
 
+An installation made under the old name in `/opt/reality` is migrated
+automatically: the tree is moved to `/opt/vrbox`, its containers are recreated
+under the `vrbox` compose project, and the users, keys and website are kept. An
+even older `/opt/reality-ezpz` tree is handled the same way.
+
 ## Release notes
 
 Newest first. **A pin-only change needs no data migration**: re-running the installer swaps the
-images and keeps the configuration and users in `/opt/reality`, so UUIDs, the Reality public key
+images and keeps the configuration and users in `/opt/vrbox`, so UUIDs, the Reality public key
 and the short id stay the same and existing client links keep working.
 
 | Date | Change |
 | --- | --- |
+| 2026-12-12 | Project renamed to **VRbox**: repository `vrbox`, script `vrbox.sh`, install directory `/opt/vrbox`, compose project and network `vrbox`, kernel drop-in `/etc/sysctl.d/99-vrbox.conf`. Existing installs under `/opt/reality` are migrated automatically. The REALITY protocol and the `reality` TLS mode keep their names. |
 | 2026-12-12 | Re-running the installer with an installation already present asks in a terminal: upgrade (keep the configuration) / reinstall (start over) / show the installed version's client links. Non-interactive runs only say "this run upgrades it" and end with `Upgrade finished successfully.` |
 | 2026-12-11 | The IPv6 and BBR status lines are printed on the **first install** only; later runs (`--show-user`, the menu, `--doctor`, ...) no longer repeat them, while the IPv6 probe and the kernel tuning still run every time. |
 | 2026-12-11 | sing-box `v1.14.9` (upstream's newest stable release as of today; the GHCR image was confirmed to exist for amd64/arm64). |
@@ -605,23 +611,23 @@ and the short id stay the same and existing client links keep working.
 | 2026-11-20 | Added the same-port QUIC co-install: `--quic-transport hysteria2\|tuic` runs QUIC next to the main transport on the same port number (TCP + UDP). Added "Uninstall" as item 6 of the menu. |
 | 2026-11-12 | xray `26.10.31` → `26.11.9`; certbot bumped to `v5.10.0`; fixed `--check-update` for python (query by 3.x family, so a recently rebuilt older branch cannot look newer). |
 
-See the section above for the upgrade command. The `image[]` block at the top of `reality.sh` is the
+See the section above for the upgrade command. The `image[]` block at the top of `vrbox.sh` is the
 single source of truth; the image table under "Official sources only" must be updated with it.
 
 ## Uninstall
 
 ```bash
-bash /opt/reality/reality.sh --uninstall   # keeps the Docker packages
+bash /opt/vrbox/vrbox.sh --uninstall   # keeps the Docker packages
 ```
 
 `--uninstall` stops and removes every container this project created (engine, nginx, haproxy,
 certbot, telegram bot), then deletes the configuration directory and the kernel tuning drop-in
-`/etc/sysctl.d/99-reality.conf`; the images are kept. On a machine upgraded from an older release
-it also cleans up the legacy directory `/opt/reality-ezpz` and its old compose project
-(`reality-ezpz`), so nothing is left holding 443/8080. It needs root; the Docker packages and
-`/etc/docker/daemon.json` are left alone.
+`/etc/sysctl.d/99-vrbox.conf`; the images are kept. On a machine upgraded from an older release
+it also cleans up the old `/opt/reality` tree (with its `reality` compose project) and the
+`/opt/reality-ezpz` directory (with its `reality-ezpz` project), so nothing is left holding
+443/8080. It needs root; the Docker packages and `/etc/docker/daemon.json` are left alone.
 
-No flag needed either: `bash /opt/reality/reality.sh --menu` → main menu entry **6**,
+No flag needed either: `bash /opt/vrbox/vrbox.sh --menu` → main menu entry **6**,
 "Uninstall". It spells out what disappears (containers, users, keys, website, and client
 configurations that stop working at once) and only runs when the answer is `yes`; Enter,
 `n` or `Ctrl-D` cancel and leave everything as it is.
@@ -651,16 +657,16 @@ configurations that stop working at once) and only runs when the answer is `yes`
 | Symptom | Check |
 | --- | --- |
 | `Port 80 must be free ...` | You selected `letsencrypt` while another service owns port 80 |
-| Container restarts in a loop | `docker logs $(docker compose -p reality ps -q engine)` |
+| Container restarts in a loop | `docker logs $(docker compose -p vrbox ps -q engine)` |
 | Client cannot connect | The main port is reachable (firewall/security group), and the SNI domain matches |
 | `WARP account creation has been failed!` | Outbound access to `api.cloudflareclient.com` |
 | `BBR was requested but is not active` | The running kernel has no BBR (needs 4.9+) or is a container that cannot load its host's modules; `--enable-bbr false` silences it |
 | `these kernel settings ... were skipped` | The listed keys do not exist on this kernel; the rest were applied and BBR is unaffected |
 | `the SNI (...) differs from the camouflage site (...)` | You passed both `--domain` and `--camouflage`; point them at the same site unless you have a reason not to |
-| The site shows the placeholder page | Put your files into `/opt/reality/config/website` — `index.html` is only created when nothing is there |
+| The site shows the placeholder page | Put your files into `/opt/vrbox/config/website` — `index.html` is only created when nothing is there |
 | The browser warns about the certificate on `https://<ip>` | The `443` site uses a self-signed certificate (CN is `--server`); replace it as described in [Website and camouflage](#website-and-camouflage) to remove the warning |
 | The camouflage site is unreachable from the server | `--camouflage` must be a real site the machine can reach; nothing is served locally for it |
-| Telegram bot silent | Token/admins correct, and `/opt/reality/tgbot/tgbot.py` exists |
+| Telegram bot silent | Token/admins correct, and `/opt/vrbox/tgbot/tgbot.py` exists |
 | `xray` exits immediately | The official image drops privileges; certificate files must be readable (the installer chmods them to `644`) |
 
 ---

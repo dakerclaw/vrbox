@@ -1,14 +1,14 @@
-"""Telegram bot for managing reality users.
+"""Telegram bot for managing VRbox users.
 
-The bot runs inside the `tgbot` container that reality.sh generates, and
-that container bind-mounts the whole reality directory at /opt/reality.
+The bot runs inside the `tgbot` container that vrbox.sh generates, and
+that container bind-mounts the whole VRbox directory at /opt/vrbox.
 The local copy of the installer script is therefore used directly instead of
 re-downloading it from GitHub for every single command (the previous behaviour,
 which was also the reason the bot stopped working entirely while offline).
 
 The image pins python-telegram-bot 22.x, so the asyncio API is used throughout:
 `Application` plus `async def` handlers. Nothing may block the event loop,
-because reality.sh legitimately runs for minutes (compose restarts, certificate
+because vrbox.sh legitimately runs for minutes (compose restarts, certificate
 work ...), so every call into it goes through asyncio.create_subprocess_exec
 rather than subprocess.run.
 
@@ -34,15 +34,15 @@ from telegram.ext import (
     filters,
 )
 
-REALITY_PATH = os.environ.get('REALITY_PATH', '/opt/reality')
-LOCAL_SCRIPT = os.path.join(REALITY_PATH, 'reality.sh')
-SCRIPT_CACHE = '/tmp/reality.sh'
+VRBOX_PATH = os.environ.get('VRBOX_PATH', '/opt/vrbox')
+LOCAL_SCRIPT = os.path.join(VRBOX_PATH, 'vrbox.sh')
+SCRIPT_CACHE = '/tmp/vrbox.sh'
 # Download fallback only: used when the script is not bind-mounted into the
 # container. It points at this project's own repository, and can be overridden
-# to self-host through REALITY_SCRIPT_URL.
+# to self-host through VRBOX_SCRIPT_URL.
 REMOTE_SCRIPT = os.environ.get(
-    'REALITY_SCRIPT_URL',
-    'https://raw.githubusercontent.com/dakerclaw/reality/main/reality.sh',
+    'VRBOX_SCRIPT_URL',
+    'https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.sh',
 )
 
 BOT_TOKEN = os.environ.get('BOT_TOKEN', '').strip()
@@ -89,14 +89,14 @@ COMMAND_TIMEOUT = 300
 TELEGRAM_CAPTION_LIMIT = 1024
 
 
-class RealityError(RuntimeError):
-    """reality.sh exited with a non-zero status."""
+class VrboxError(RuntimeError):
+    """vrbox.sh exited with a non-zero status."""
 
 
 def decode_output(raw):
     """Decode a byte stream produced by a child process.
 
-    Decoding never raises: reality.sh is allowed to print anything, including
+    Decoding never raises: vrbox.sh is allowed to print anything, including
     bytes that are not valid UTF-8, and a mangled log line must not take the
     bot down.
     """
@@ -115,21 +115,21 @@ async def resolve_script():
                 stderr=asyncio.subprocess.PIPE,
             )
         except OSError:  # curl itself is missing from the image
-            raise RealityError(
-                'reality.sh is neither mounted nor downloadable, '
+            raise VrboxError(
+                'vrbox.sh is neither mounted nor downloadable, '
                 'check the container volumes and network'
             )
         await process.communicate()
         if process.returncode != 0:
-            raise RealityError(
-                'reality.sh is neither mounted nor downloadable, '
+            raise VrboxError(
+                'vrbox.sh is neither mounted nor downloadable, '
                 'check the container volumes and network'
             )
     return SCRIPT_CACHE
 
 
-async def run_reality(*arguments, timeout=COMMAND_TIMEOUT):
-    """Run reality.sh and return its stdout.
+async def run_vrbox(*arguments, timeout=COMMAND_TIMEOUT):
+    """Run vrbox.sh and return its stdout.
 
     The arguments are passed as an argv list and never interpolated into a shell
     string, so a username coming from a callback button can not inject commands.
@@ -147,17 +147,17 @@ async def run_reality(*arguments, timeout=COMMAND_TIMEOUT):
     except asyncio.TimeoutError:
         process.kill()
         await process.wait()
-        raise RealityError(f'reality.sh timed out after {timeout}s')
+        raise VrboxError(f'vrbox.sh timed out after {timeout}s')
     if process.returncode != 0:
         detail = decode_output(stderr or stdout).strip().splitlines()
-        raise RealityError(detail[-1] if detail else f'exit status {process.returncode}')
+        raise VrboxError(detail[-1] if detail else f'exit status {process.returncode}')
     return decode_output(stdout)
 
 
 async def get_users():
     """Return the existing usernames, ignoring unrelated banner output."""
     users = []
-    for line in (await run_reality('--list-users')).splitlines():
+    for line in (await run_vrbox('--list-users')).splitlines():
         line = line.strip()
         if USERNAME_RE.match(line):
             users.append(line)
@@ -167,7 +167,7 @@ async def get_users():
 async def get_configs(username):
     """Return the client configuration strings printed by `--show-user`."""
     configs = []
-    for line in (await run_reality('--show-user', username)).splitlines():
+    for line in (await run_vrbox('--show-user', username)).splitlines():
         line = line.strip()
         if CONFIG_LINE_RE.search(line):
             configs.append(line)
@@ -175,11 +175,11 @@ async def get_configs(username):
 
 
 async def add_user_via_script(username):
-    await run_reality('--add-user', username)
+    await run_vrbox('--add-user', username)
 
 
 async def delete_user_via_script(username):
-    await run_reality('--delete-user', username)
+    await run_vrbox('--delete-user', username)
 
 
 def is_ipv6_config(config):
@@ -266,9 +266,9 @@ def restricted(handler):
             return None
         try:
             return await handler(update, context, *args, **kwargs)
-        except RealityError as error:
+        except VrboxError as error:
             await context.bot.send_message(
-                chat_id=chat.id, text=f'reality failed: {error}'
+                chat_id=chat.id, text=f'vrbox failed: {error}'
             )
         except Exception as error:  # noqa: BLE001 - a bad command must not stop polling
             await context.bot.send_message(chat_id=chat.id, text=f'Unexpected error: {error}')
@@ -287,7 +287,7 @@ async def start(update, context):
     await send_menu(
         context,
         update.effective_chat.id,
-        'Reality User Management Bot\n\nChoose an option:',
+        'VRbox User Management Bot\n\nChoose an option:',
         keyboard,
     )
 

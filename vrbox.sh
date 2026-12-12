@@ -37,10 +37,10 @@ first_install=false
 # Set by the existing-install menu when the user asks for the client links.
 show_all_client_links=false
 
-config_path="/opt/reality"
-compose_project='reality'
+config_path="/opt/vrbox"
+compose_project='vrbox'
 tgbot_project='tgbot'
-BACKTITLE=Reality
+BACKTITLE=VRbox
 MENU="Select an option:"
 
 # Every image below comes from the project's own registry or from the official
@@ -76,7 +76,7 @@ image[python]="python:3.15.3-alpine"
 # Upstream project coordinates. The bot script and the update helper are pulled
 # from this repository instead of a third-party fork.
 repo_owner='dakerclaw'
-repo_name='reality'
+repo_name='vrbox'
 repo_branch='main'
 
 # The --backup option hands the encrypted archive to a public paste service.
@@ -90,7 +90,7 @@ private_ip_cidr='["0.0.0.0/8","10.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.25
 
 # One rule data file (the "bypass" list) has no upstream counterpart, so it is
 # still fetched from a community repository. Override it to self-host:
-#   RULESET_BASE_URL=https://example.com/rules ./reality.sh
+#   RULESET_BASE_URL=https://example.com/rules ./vrbox.sh
 ruleset_base_url="${RULESET_BASE_URL:-https://raw.githubusercontent.com/aleskxyz/sing-box-rules/refs/heads/rule-set}"
 
 defaults[transport]=tcp
@@ -242,7 +242,7 @@ regex[cdn_camouflage]="(^|\.)(cloudflare|fastly|akamai|akamaiedge|cloudfront|ama
 
 function show_help {
   echo ""
-  echo "Usage: reality.sh [-t|--transport=tcp|http|grpc|ws|tuic|hysteria2|shadowtls|anytls] [-d|--domain=<domain>] [--camouflage=<domain[:port]>] [--server=<server>]
+  echo "Usage: vrbox.sh [-t|--transport=tcp|http|grpc|ws|tuic|hysteria2|shadowtls|anytls] [-d|--domain=<domain>] [--camouflage=<domain[:port]>] [--server=<server>]
   [--regenerate] [--default] [-r|--restart] [--enable-safenet=true|false] [--enable-bbr=true|false] [--port=<port>] [--http-port=<port|off>] [-c|--core=xray|sing-box]
   [--enable-warp=true|false] [--warp-license=<license>] [--security=reality|letsencrypt|selfsigned] [--quic-transport=hysteria2|tuic|off]
   [-m|--menu] [--show-server-config]
@@ -266,7 +266,7 @@ function show_help {
   echo "      --default             Restore default configuration"
   echo "  -r  --restart             Restart services"
   echo "  -u, --uninstall           Uninstall reality"
-  echo "                            Removes the stack and /opt/reality, plus an installation left by an older"
+  echo "                            Removes the stack and /opt/vrbox, plus an installation left by an older"
   echo "                            release under /opt/reality-ezpz and the kernel tuning drop-in. Docker is kept."
   echo "      --enable-safenet <true|false> Enable or disable safenet (blocking malware and adult content)"
   echo "      --enable-bbr <true|false> Enable or disable the BBR congestion control (default: ${defaults[bbr]})"
@@ -714,7 +714,7 @@ function backup {
   local backup_password="$1"
   local backup_file_url
   local exit_code
-  backup_name="reality-backup-$(date +%Y-%m-%d_%H-%M-%S).zip"
+  backup_name="vrbox-backup-$(date +%Y-%m-%d_%H-%M-%S).zip"
   cd "${config_path}"
   if [ -z "${backup_password}" ]; then
     zip -r "/tmp/${backup_name}" . > /dev/null
@@ -768,7 +768,7 @@ function restore {
   eval "$current_state"
   if [[ ${unzip_exit_code} -eq 0 ]]; then
     if ! echo "${unzip_output}" | grep -q 'config'; then
-      echo "The provided file is not a reality backup file." >&2
+      echo "The provided file is not a VRbox backup file." >&2
       rm -f "${temp_file}"
       return 1
     fi
@@ -1294,18 +1294,19 @@ function remove_installation {
   local legacy_project='reality-ezpz'
   local entry
   for entry in "${config_path}:${compose_project}" "${config_path}/tgbot:${tgbot_project}" \
+    "/opt/reality:reality" "/opt/reality/tgbot:${tgbot_project}" \
     "${legacy_config_path}:${legacy_project}" "${legacy_config_path}/tgbot:${tgbot_project}"; do
     remove_compose_project "${entry%%:*}" "${entry##*:}"
   done
   # The kernel tuning drop-in was renamed along with the project. Leaving either
   # name behind would keep applying its BBR settings after reality is gone.
-  rm -f '/etc/sysctl.d/99-reality.conf' '/etc/sysctl.d/99-reality-ezpz.conf'
+  rm -f '/etc/sysctl.d/99-vrbox.conf' '/etc/sysctl.d/99-reality.conf' '/etc/sysctl.d/99-reality-ezpz.conf'
   rm -rf "${config_path}" "${legacy_config_path}"
 }
 
 function uninstall {
   remove_installation "$@"
-  echo "Reality uninstalled successfully."
+  echo "VRbox uninstalled successfully."
   exit 0
 }
 
@@ -1506,7 +1507,7 @@ ${nginx_expose}
     - ./website:/usr/share/nginx/html
 ${nginx_tls_volumes}
     networks:
-    - reality"
+    - vrbox"
   # haproxy resolves its backend names while it parses the configuration, so the
   # services it points at must already be registered in Docker's DNS. Without
   # depends_on a cold start races the resolver: haproxy exits 1 and the proxy
@@ -1535,7 +1536,7 @@ ${haproxy_http_port}
     - ./${path[haproxy]#${config_path}/}:/usr/local/etc/haproxy/haproxy.cfg
 ${haproxy_cert_volume}
     networks:
-    - reality"
+    - vrbox"
   if [[ ${config[core]} == 'xray' ]]; then
     engine_command='["run", "-c", "/etc/xray/config.json"]'
   else
@@ -1548,7 +1549,7 @@ ${haproxy_cert_volume}
   # as the legacy format, where the top-level keys are service names).
   cat >"${path[compose]}" <<EOF
 networks:
-  reality:
+  vrbox:
     driver: bridge
     enable_ipv6: true
     ipam:
@@ -1574,7 +1575,7 @@ ${engine_ports}
     $([[ -n ${engine_cert_mounts} ]] && echo "- ./${path[server_crt]#${config_path}/}:/etc/${config[core]}/server.crt" || true)
     $([[ -n ${engine_cert_mounts} ]] && echo "- ./${path[server_key]#${config_path}/}:/etc/${config[core]}/server.key" || true)
     networks:
-    - reality
+    - vrbox
 ${nginx_service}
 ${haproxy_service}
 $(if needs_certbot; then
@@ -1599,7 +1600,7 @@ echo "
     - ./website:/website
     $([[ -n ${config[dns_credentials]} ]] && echo "- ${config[dns_credentials]}:/credentials.ini:ro" || true)
     networks:
-    - reality
+    - vrbox
     entrypoint: /bin/sh
     command: /startup.sh"
 fi)
@@ -1607,7 +1608,7 @@ EOF
 }
 
 function generate_tgbot_compose {
-  # The bot never talks to Docker itself: it runs reality.sh, which does. It
+  # The bot never talks to Docker itself: it runs vrbox.sh, which does. It
   # never needs /etc/docker, and the socket is mounted read-only so the container
   # cannot replace it. With --harden-docker=true the socket is put behind a
   # narrow proxy and never handed to the bot at all.
@@ -1987,14 +1988,14 @@ function download_tgbot_script {
 
 function install_local_script_copy {
   # Keep a copy of this script inside the configuration directory. Operators are
-  # told to manage the server through ${config_path}/reality.sh, and the
+  # told to manage the server through ${config_path}/vrbox.sh, and the
   # Telegram bot container mounts that directory and prefers this local copy over
   # downloading anything at runtime - so it has to exist whether or not the bot is
   # enabled. Everything is written to a temporary file and moved into place, so a
   # failed or truncated copy can never replace a working one.
-  local url="https://raw.githubusercontent.com/${repo_owner}/${repo_name}/${repo_branch}/reality.sh"
-  local target="${config_path}/reality.sh"
-  local temp_file="${config_path}/.reality.sh.$$"
+  local url="https://raw.githubusercontent.com/${repo_owner}/${repo_name}/${repo_branch}/vrbox.sh"
+  local target="${config_path}/vrbox.sh"
+  local temp_file="${config_path}/.vrbox.sh.$$"
   local source_file=${BASH_SOURCE[0]:-}
   # `bash <(curl ...)` and `bash /dev/stdin` leave BASH_SOURCE[0] pointing at a
   # pipe that this very interpreter has already drained, so copying from it would
@@ -2022,12 +2023,12 @@ function install_local_script_copy {
   fi
   if ! curl -fsSL -m 30 "${url}" -o "${temp_file}"; then
     rm -f "${temp_file}"
-    echo "Could not place reality.sh in ${config_path}: no usable local copy and ${url} is unreachable." >&2
+    echo "Could not place vrbox.sh in ${config_path}: no usable local copy and ${url} is unreachable." >&2
     return 1
   fi
   if [[ ! -s ${temp_file} ]] || ! bash -n "${temp_file}" 2>/dev/null; then
     rm -f "${temp_file}"
-    echo "The reality.sh downloaded from ${url} is empty or truncated!" >&2
+    echo "The vrbox.sh downloaded from ${url} is empty or truncated!" >&2
     return 1
   fi
   chmod 755 "${temp_file}"
@@ -2591,7 +2592,7 @@ function generate_config {
   # picks it up as well. Failing to place it is a warning, not an error - the stack
   # is already configured by the time this runs.
   if ! install_local_script_copy; then
-    echo "Warning: could not place reality.sh in ${config_path}; save this script to a file and run it again to retry." >&2
+    echo "Warning: could not place vrbox.sh in ${config_path}; save this script to a file and run it again to retry." >&2
   fi
 }
 
@@ -3159,6 +3160,7 @@ function migrate_legacy_install {
   # The legacy path is a parameter only so the regression suite can point it at a
   # scratch directory instead of the real /opt; the single caller omits it.
   local legacy_config_path="${1:-/opt/reality-ezpz}"
+  local legacy_project="${2:-reality-ezpz}"
   if [[ ! -e ${legacy_config_path}/config ]]; then
     return 0
   fi
@@ -3168,9 +3170,9 @@ function migrate_legacy_install {
   fi
   if command -v docker >/dev/null 2>&1; then
     if docker compose >/dev/null 2>&1; then
-      docker compose --project-directory "${legacy_config_path}" -p 'reality-ezpz' down --remove-orphans --timeout 2 >/dev/null 2>&1 || true
+      docker compose --project-directory "${legacy_config_path}" -p "${legacy_project}" down --remove-orphans --timeout 2 >/dev/null 2>&1 || true
     elif command -v docker-compose >/dev/null 2>&1; then
-      docker-compose --project-directory "${legacy_config_path}" -p 'reality-ezpz' down --remove-orphans --timeout 2 >/dev/null 2>&1 || true
+      docker-compose --project-directory "${legacy_config_path}" -p "${legacy_project}" down --remove-orphans --timeout 2 >/dev/null 2>&1 || true
     fi
   fi
   if ! mv "${legacy_config_path}" "${config_path}"; then
@@ -3179,7 +3181,7 @@ function migrate_legacy_install {
   fi
   # The kernel tuning drop-in was renamed as well. Leaving the old one behind
   # would keep applying its BBR settings even after BBR has been switched off.
-  rm -f '/etc/sysctl.d/99-reality-ezpz.conf'
+  rm -f '/etc/sysctl.d/99-reality.conf' '/etc/sysctl.d/99-reality-ezpz.conf'
   echo "An installation from an older release was found in ${legacy_config_path}: it has been moved to ${config_path}, and its containers are recreated under the new project name."
   return 0
 }
@@ -3553,7 +3555,7 @@ function uninstall_menu {
     message_box "Uninstall" "Nothing was removed."
     return 0
   fi
-  echo "Uninstalling reality ..."
+  echo "Uninstalling VRbox ..."
   uninstall
 }
 
@@ -4780,7 +4782,7 @@ function load_bbr_modules {
 function tune_kernel {
   # The path is a parameter only so the regression suite can write to a scratch
   # file instead of the real /etc; every caller in this script omits it.
-  local sysctl_file="${1:-/etc/sysctl.d/99-reality.conf}"
+  local sysctl_file="${1:-/etc/sysctl.d/99-vrbox.conf}"
   local bbr_block
   local line key value
   local failed=()
@@ -5089,7 +5091,7 @@ function open_firewall {
 function doctor {
   local -i problems=0
   local check running
-  echo 'reality doctor'
+  echo 'vrbox doctor'
   echo '=============='
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     echo 'ok    docker daemon is running'
@@ -5206,7 +5208,8 @@ fi
 # Deliberately early: --backup and --restore read the configuration directory
 # directly, so a server still using the old layout has to be migrated before any
 # of them runs.
-migrate_legacy_install
+migrate_legacy_install '/opt/reality' 'reality'
+migrate_legacy_install '/opt/reality-ezpz' 'reality-ezpz'
 # A run that starts without a configuration is a first install. The IPv6
 # and BBR lines repeat unchanged host facts, so they only belong in the
 # output of the run that actually creates the stack. config_path is read
