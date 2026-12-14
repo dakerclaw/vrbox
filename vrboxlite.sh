@@ -35,8 +35,9 @@ HANDSHAKE_PORT="443"
 INTERACTIVE=1
 ASSUME_YES=0
 IPV6_PORT=""
+HANDSHAKE=""
 
-ARG_SNI=""; ARG_PORT=""; ARG_IPV6_PORT=""; ARG_UUID=""; ARG_SID=""; ARG_NAME=""; ARG_VERSION=""; ARG_MIRROR=""
+ARG_SNI=""; ARG_PORT=""; ARG_IPV6_PORT=""; ARG_HANDSHAKE=""; ARG_UUID=""; ARG_SID=""; ARG_NAME=""; ARG_VERSION=""; ARG_MIRROR=""
 ARG_NO_BBR=0
 MODE="auto"
 
@@ -254,9 +255,36 @@ port_owned_by_singbox() {
   ss -tlnpH "sport = :${p}" 2>/dev/null | grep -qi 'sing-box'
 }
 
+# SNI 是否解析到本机地址。自伪装时这是合法的，但回落目标不能还是本机代理端口，
+# 否则未认证的连接会被再次拨回自己，形成回环。
+sni_points_here() {
+  local sni="$1" a
+  has getent || return 1
+  for a in $(getent ahosts "$sni" 2>/dev/null | awk '{print $1}' | sort -u); do
+    if has ip && ip addr show 2>/dev/null | grep -qw "$a"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # 软检测: 目标 SNI 是否支持 TLS1.3 与 HTTP/2 (REALITY 必要条件)
 check_sni_quality() {
   local sni="$1" out
+  # 指向本机的 SNI：允许（自伪装），但回落目标必须是本机网站而不是代理自己。
+  if sni_points_here "$sni"; then
+    if [ -n "$HANDSHAKE" ]; then
+      ok "SNI 指向本机，回落目标为 ${HANDSHAKE}，不会回环"
+      return 0
+    fi
+    warn "SNI ${sni} 解析到本机，回落目标默认 ${sni}:${HANDSHAKE_PORT} 就是本机自己，会形成回环"
+    warn "请用 --handshake 指向本机网站，例如 --handshake 127.0.0.1:8443"
+    if [ "$INTERACTIVE" != "1" ]; then
+      die "已停止：指向本机的 SNI 需要 --handshake"
+    fi
+    confirm "仍要继续吗（可能回环）" "n" || die "已取消"
+    return 0
+  fi
   has openssl && has timeout || return 0
   out="$(timeout 8 openssl s_client -connect "${sni}:443" -servername "$sni" \
         -tls1_3 -alpn h2 </dev/null 2>/dev/null)"
@@ -302,6 +330,7 @@ collect_params() {
   def_sni="$(state_get SNI)";   [ -z "$def_sni" ]  && def_sni="$(conf_get server_name)"
   def_port="$(state_get PORT)"
   def_v6port="$(state_get IPV6_PORT)"
+  def_hs="$(state_get HANDSHAKE)"
   def_uuid="$(state_get UUID)"; [ -z "$def_uuid" ] && def_uuid="$(conf_get uuid)"
   def_sid="$(state_get SID)"
   def_name="$(state_get NAME)"
@@ -393,6 +422,12 @@ collect_params() {
 
   SNI="$in_sni"
   PORT="$in_port"
+  HANDSHAKE="$def_hs"
+  [ -n "$ARG_HANDSHAKE" ] && HANDSHAKE="$ARG_HANDSHAKE"
+  if [ -n "$HANDSHAKE" ] && ! [[ "$HANDSHAKE" =~ ^([^:]+|\[[0-9a-zA-Z:]+\]):[0-9]{1,5}$ ]]; then
+    warn "回落目标格式应为 host:端口，已忽略: ${HANDSHAKE}"
+    HANDSHAKE=""
+  fi
   UUID="$in_uuid"
   SHORT_ID="$in_sid"
   NODE_NAME="$(printf '%s' "$in_name" | tr -d '[:cntrl:]"\\')"
@@ -459,8 +494,8 @@ inbound_block() { # <tag> <listen> <port>
         "reality": {
           "enabled": true,
           "handshake": {
-            "server": "${SNI}",
-            "server_port": ${HANDSHAKE_PORT}
+            "server": "${HS_SERVER}",
+            "server_port": ${HS_PORT}
           },
           "private_key": "${PRIVATE_KEY}",
           "short_id": [
@@ -476,6 +511,15 @@ write_config() {
   local errf inbounds
   mkdir -p "$CONF_DIR" "$DATA_DIR"
   errf="$(mktemp)" || die "无法创建临时文件"
+  # Fallback target: the local website when asked for, otherwise the SNI site.
+  if [ -n "$HANDSHAKE" ]; then
+    HS_SERVER="${HANDSHAKE%:*}"
+    HS_PORT="${HANDSHAKE##*:}"
+    HS_SERVER="${HS_SERVER#[}"; HS_SERVER="${HS_SERVER%]}"
+  else
+    HS_SERVER="$SNI"
+    HS_PORT="$HANDSHAKE_PORT"
+  fi
   if [ -n "$IPV6_PORT" ] && [ "$IPV6_PORT" != "$PORT" ]; then
     # 两个监听：IPv4 在 $PORT，IPv6 在 $IPV6_PORT。sing-box 没有 ipv6_only，
     # "::" 为双栈，端口不同时 IPv4 也能连到 IPv6 端口，不影响使用。
@@ -522,6 +566,7 @@ save_state() {
 VERSION=${VERSION}
 SNI=${SNI}
 PORT=${PORT}
+HANDSHAKE=${HANDSHAKE}
 IPV6_PORT=${IPV6_PORT}
 UUID=${UUID}
 SID=${SHORT_ID}
@@ -741,6 +786,7 @@ show_result() {
   printf '  %sShort ID%s : %s\n'     "$C_BLD" "$C_RST" "$SHORT_ID"
   printf '  %s公钥 pbk%s : %s\n'     "$C_BLD" "$C_RST" "$PUBLIC_KEY"
   printf '  %s流控%s     : %s\n'     "$C_BLD" "$C_RST" "xtls-rprx-vision"
+  [ -n "$HANDSHAKE" ] && printf '  %s回落目标%s : %s\n' "$C_BLD" "$C_RST" "$HANDSHAKE"
   printf '  %s指纹 fp%s  : %s\n'     "$C_BLD" "$C_RST" "chrome"
 
   # ---- IPv4 分享链接 ----
@@ -834,6 +880,7 @@ show_info() {
   PRIVATE_KEY="$(state_get PRIVATE_KEY)"
 
   [ -z "$PORT" ] && PORT="$(grep -m1 -oE '"listen_port"[[:space:]]*:[[:space:]]*[0-9]+' "$CONF_FILE" 2>/dev/null | grep -oE '[0-9]+$')"
+  HANDSHAKE="$(state_get HANDSHAKE)"
   IPV6_PORT="$(state_get IPV6_PORT)"
   [ -z "$IPV6_PORT" ] && IPV6_PORT="$(grep -oE '"listen_port"[[:space:]]*:[[:space:]]*[0-9]+' "$CONF_FILE" 2>/dev/null | grep -oE '[0-9]+$' | sed -n '2p')"
   [ -z "$PUBLIC_KEY" ] && warn "未找到公钥记录，建议重新安装以生成新密钥对"
@@ -938,7 +985,8 @@ sing-box VLESS + REALITY + Vision 安装脚本 (Debian / Ubuntu)
   bash vrboxlite.sh [选项]
 
 选项:
-  --sni <域名>        伪装域名 (默认 www.microsoft.com)
+  --sni <域名>        伪装域名 (默认 www.microsoft.com；可以是本机自己的域名)
+  --handshake <host:端口>  REALITY 回落目标 (默认 SNI:443；SNI 指向本机时请指向本机网站，如 127.0.0.1:8443)
   --port <端口>       监听端口 (默认 443)
   --ipv6-port <端口|off>  IPv6 单独监听端口 (默认与 --port 相同；off 清除；NAT 机器可让 IPv4/IPv6 各用各的)
   --uuid <UUID>       用户 UUID (默认自动生成)
@@ -963,6 +1011,7 @@ parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --sni)           ARG_SNI="${2:-}"; shift 2 ;;
+      --handshake)     ARG_HANDSHAKE="${2:-}"; shift 2 ;;
       --port)          ARG_PORT="${2:-}"; shift 2 ;;
       --ipv6-port)     ARG_IPV6_PORT="${2:-}"; shift 2 ;;
       --uuid)          ARG_UUID="${2:-}"; shift 2 ;;
