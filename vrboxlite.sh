@@ -268,6 +268,24 @@ sni_points_here() {
   return 1
 }
 
+# 回落目标是否指向本机代理端口（会形成回环）。host:端口，IPv6 可带方括号。
+handshake_loops() {
+  local hs="$1" host port a
+  host="${hs%:*}"; port="${hs##*:}"
+  host="${host#[}"; host="${host%]}"
+  [[ "$port" =~ ^[0-9]+$ ]] || return 1
+  [ "$port" = "$PORT" ] || return 1
+  case "$host" in
+    127.0.0.1|localhost|::1) return 0 ;;
+  esac
+  for a in $(getent ahosts "$host" 2>/dev/null | awk '{print $1}' | sort -u); do
+    if has ip && ip addr show 2>/dev/null | grep -qw "$a"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # 软检测: 目标 SNI 是否支持 TLS1.3 与 HTTP/2 (REALITY 必要条件)
 check_sni_quality() {
   local sni="$1" out
@@ -278,12 +296,7 @@ check_sni_quality() {
       return 0
     fi
     warn "SNI ${sni} 解析到本机，回落目标默认 ${sni}:${HANDSHAKE_PORT} 就是本机自己，会形成回环"
-    warn "请用 --handshake 指向本机网站，例如 --handshake 127.0.0.1:8443"
-    if [ "$INTERACTIVE" != "1" ]; then
-      die "已停止：指向本机的 SNI 需要 --handshake"
-    fi
-    confirm "仍要继续吗（可能回环）" "n" || die "已取消"
-    return 0
+    die "已停止：指向本机的 SNI 必须配 --handshake 指向本机网站，例如 --handshake 127.0.0.1:8443"
   fi
   has openssl && has timeout || return 0
   out="$(timeout 8 openssl s_client -connect "${sni}:443" -servername "$sni" \
@@ -427,6 +440,9 @@ collect_params() {
   if [ -n "$HANDSHAKE" ] && ! [[ "$HANDSHAKE" =~ ^([^:]+|\[[0-9a-zA-Z:]+\]):[0-9]{1,5}$ ]]; then
     warn "回落目标格式应为 host:端口，已忽略: ${HANDSHAKE}"
     HANDSHAKE=""
+  fi
+  if [ -n "$HANDSHAKE" ] && handshake_loops "$HANDSHAKE"; then
+    die "回落目标 ${HANDSHAKE} 指向本机代理端口 ${in_port}，会形成回环；请改为本机网站端口，例如 127.0.0.1:8443"
   fi
   UUID="$in_uuid"
   SHORT_ID="$in_sid"
