@@ -31,6 +31,52 @@ declare -A image
 # Host IPv6 snapshot: filled once per run by detect_ipv6/ensure_ipv6.
 ipv6_address=''
 ipv6_checked=false
+
+# Temporary paths (staged files, partial directories) that must not survive an
+# unexpected exit. They are removed by the EXIT trap and on INT/TERM/HUP.
+cleanup_paths=()
+function cleanup_temp_paths {
+  local path
+  for path in "${cleanup_paths[@]}"; do
+    [[ -n ${path} ]] && rm -rf -- "${path}" 2>/dev/null
+  done
+  cleanup_paths=()
+}
+trap cleanup_temp_paths EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+function register_temp_path {
+  cleanup_paths+=("$1")
+}
+
+# Write stdin to <target> through a temporary file in the same directory and
+# rename it into place, so an interrupted or failed write never leaves a
+# truncated file behind. The optional second argument is the file mode.
+function atomic_write {
+  local target=$1
+  local mode=${2:-644}
+  local dir
+  local temp_file
+  dir=$(dirname "${target}")
+  mkdir -p "${dir}" || return 1
+  temp_file=$(mktemp "${target}.XXXXXX") || return 1
+  register_temp_path "${temp_file}"
+  if ! cat > "${temp_file}"; then
+    rm -f "${temp_file}"
+    return 1
+  fi
+  if ! chmod "${mode}" "${temp_file}"; then
+    rm -f "${temp_file}"
+    return 1
+  fi
+  if ! mv -f "${temp_file}" "${target}"; then
+    rm -f "${temp_file}"
+    return 1
+  fi
+  return 0
+}
 # True only when this run started without a configuration. The host
 # status lines (IPv6, BBR) are printed then, not on every later command.
 first_install=false
@@ -737,20 +783,37 @@ function backup {
   local backup_name
   local backup_password="$1"
   local backup_file_url
-  local exit_code
+  local backup_file
   backup_name="vrbox-backup-$(date +%Y-%m-%d_%H-%M-%S).zip"
-  cd "${config_path}"
-  if [ -z "${backup_password}" ]; then
-    zip -r "/tmp/${backup_name}" . > /dev/null
-  else
-    zip -P "${backup_password}" -r "/tmp/${backup_name}" . > /dev/null
+  backup_file="/tmp/${backup_name}"
+  if [[ ! -d ${config_path} || ! -r ${config_path} || ! -x ${config_path} ]]; then
+    echo "No readable installation found in ${config_path}; nothing to back up." >&2
+    return 1
   fi
-  if ! backup_file_url=$(curl -fsS -m 30 -F "file=@/tmp/${backup_name}" "${backup_upload_url}"); then
-    rm -f "/tmp/${backup_name}"
+  register_temp_path "${backup_file}"
+  # Archive the installation directory only: the cd happens inside a subshell
+  # so a failure can never fall through to packing the current directory.
+  if [[ -z "${backup_password}" ]]; then
+    if ! ( cd "${config_path}" && umask 077 && zip -r "${backup_file}" . > /dev/null ); then
+      rm -f "${backup_file}"
+      echo "Error in creating backup file" >&2
+      return 1
+    fi
+  else
+    if ! ( cd "${config_path}" && umask 077 && zip -P "${backup_password}" -r "${backup_file}" . > /dev/null ); then
+      rm -f "${backup_file}"
+      echo "Error in creating backup file" >&2
+      return 1
+    fi
+  fi
+  # The archive carries the private key: keep it private until it is gone.
+  chmod 600 "${backup_file}" 2>/dev/null || true
+  if ! backup_file_url=$(curl -fsS -m 30 -F "file=@${backup_file}" "${backup_upload_url}"); then
+    rm -f "${backup_file}"
     echo "Error in uploading backup file" >&2
     return 1
   fi
-  rm -f "/tmp/${backup_name}"
+  rm -f "${backup_file}"
   echo "${backup_file_url}"
 }
 
@@ -761,7 +824,14 @@ function restore {
   local unzip_output
   local unzip_exit_code
   local current_state
-  temp_file=$(mktemp)
+  local parent_dir
+  local stage_dir
+  local old_dir=""
+  temp_file=$(mktemp) || {
+    echo "Cannot create a temporary file for the restore." >&2
+    return 1
+  }
+  register_temp_path "${temp_file}"
   if [[ ! -r ${backup_file} ]]; then
     # The default uploader (temp.sh) returns a link that has to be POSTed back.
     # Any other endpoint is assumed to be a plain file server, so a failed GET
@@ -769,12 +839,14 @@ function restore {
     if [[ "${backup_file}" =~ ^https?://temp\.sh/ ]]; then
       if ! curl -fSsL -m 30 -X POST "${backup_file}" -o "${temp_file}"; then
         echo "Cannot download or find backup file" >&2
+        rm -f "${temp_file}"
         return 1
       fi
     else
       if ! curl -fSsL -m 30 "${backup_file}" -o "${temp_file}"; then
         if ! curl -fSsL -m 30 -X POST "${backup_file}" -o "${temp_file}"; then
           echo "Cannot download or find backup file" >&2
+          rm -f "${temp_file}"
           return 1
         fi
       fi
@@ -805,31 +877,82 @@ function restore {
     rm -f "${temp_file}"
     return 1
   fi
-  rm -rf "${config_path}"
-  mkdir -p "${config_path}"
+  # Extract next to the installation first: the working directory is not
+  # touched until the archive has unpacked completely.
+  parent_dir=$(dirname "${config_path}")
+  mkdir -p "${parent_dir}" || {
+    echo "Cannot create the restore staging directory." >&2
+    rm -f "${temp_file}"
+    return 1
+  }
+  stage_dir=$(mktemp -d "${config_path}.restore.XXXXXX") || {
+    echo "Cannot create the restore staging directory." >&2
+    rm -f "${temp_file}"
+    return 1
+  }
+  register_temp_path "${stage_dir}"
   set +e
   if [[ -z "${backup_password}" ]]; then
-    unzip_output=$(unzip -d "${config_path}" "${backup_file}" 2>&1)
+    unzip_output=$(unzip -d "${stage_dir}" "${backup_file}" 2>&1)
   else
-    unzip_output=$(unzip -P "${backup_password}" -d "${config_path}" "${backup_file}" 2>&1)
+    unzip_output=$(unzip -P "${backup_password}" -d "${stage_dir}" "${backup_file}" 2>&1)
   fi
   unzip_exit_code=$?
   eval "$current_state"
   if [[ ${unzip_exit_code} -ne 0 ]]; then
     echo "Error in backup restore: ${unzip_output}" >&2
+    rm -rf "${stage_dir}"
+    rm -f "${temp_file}"
+    return 1
+  fi
+  if [[ ! -e "${stage_dir}/config" ]]; then
+    echo "The provided file is not a VRbox backup file." >&2
+    rm -rf "${stage_dir}"
     rm -f "${temp_file}"
     return 1
   fi
   rm -f "${temp_file}"
-  return
+  # Swap the staged tree into place. The previous installation is kept aside
+  # until the move succeeds, so a failure leaves the existing setup intact.
+  if [[ -e "${config_path}" ]]; then
+    old_dir=$(mktemp -d "${config_path}.previous.XXXXXX") || {
+      echo "Cannot create a backup of the existing configuration." >&2
+      rm -rf "${stage_dir}"
+      return 1
+    }
+    rmdir "${old_dir}" 2>/dev/null || true
+    if ! mv "${config_path}" "${old_dir}"; then
+      echo "Cannot move the existing configuration out of the way." >&2
+      rm -rf "${stage_dir}"
+      return 1
+    fi
+  fi
+  if ! mv "${stage_dir}" "${config_path}"; then
+    echo "Error in backup restore: cannot move the restored files into place." >&2
+    if [[ -n ${old_dir} && -e ${old_dir} ]]; then
+      mv "${old_dir}" "${config_path}" 2>/dev/null || echo "Could not put the previous configuration back into ${config_path}." >&2
+    fi
+    rm -rf "${stage_dir}"
+    return 1
+  fi
+  if [[ -n ${old_dir} ]]; then
+    rm -rf "${old_dir}"
+  fi
+  return 0
 }
 
 function parse_config_file {
+  local line
+  local key
+  local value
   if [[ ! -r "${path[config]}" ]]; then
-    generate_keys
+    if ! generate_keys; then
+      echo "Failed to generate the Reality key pair." >&2
+      return 1
+    fi
     return 0
   fi
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n ${line} ]]; do
     if [[ "${line}" =~ ^\s*# ]] || [[ "${line}" =~ ^\s*$ ]]; then
       continue
     fi
@@ -841,15 +964,21 @@ function parse_config_file {
         -z "${config_file[private_key]}" || \
         -z "${config_file[short_id]}" || \
         -z "${config_file[service_path]}" ]]; then
-    generate_keys
+    if ! generate_keys; then
+      echo "Failed to generate the Reality key pair." >&2
+      return 1
+    fi
   fi
   return 0
 }
 
 function parse_users_file {
-  mkdir -p "$config_path"
-  touch "${path[users]}"
-  while read -r line; do
+  local line
+  local key
+  local value
+  mkdir -p "$config_path" || return 1
+  touch "${path[users]}" || return 1
+  while IFS= read -r line || [[ -n ${line} ]]; do
     if [[ "${line}" =~ ^\s*# ]] || [[ "${line}" =~ ^\s*$ ]]; then
       continue
     fi
@@ -876,8 +1005,16 @@ function parse_users_file {
     fi
   fi
   if [[ ${#users[@]} -eq 0 ]]; then
-    users[Reality]=$(cat /proc/sys/kernel/random/uuid)
-    echo "Reality=${users[Reality]}" >> "${path[users]}"
+    local uuid
+    if ! uuid=$(cat /proc/sys/kernel/random/uuid) || [[ -z ${uuid} ]]; then
+      echo "Failed to generate the default user id." >&2
+      return 1
+    fi
+    users[Reality]=${uuid}
+    if ! printf 'Reality=%s\n' "${uuid}" >> "${path[users]}"; then
+      echo "Failed to write ${path[users]}." >&2
+      return 1
+    fi
     return 0
   fi
   return 0
@@ -911,7 +1048,10 @@ function restore_defaults {
 function build_config {
   local free_80=true
   if [[ ${args[regenerate]} == true ]]; then
-    generate_keys
+    if ! generate_keys; then
+      echo "Failed to generate the Reality key pair."
+      return 1
+    fi
   fi
   # "pinned"/"default"/"none" drops the override again.
   if [[ ${args[core_version],,} =~ ^(pinned|default|none)$ ]]; then
@@ -937,7 +1077,7 @@ function build_config {
   # generating a client configuration pointing at an empty address.
   if [[ -z ${config[server]} ]]; then
     echo 'Cannot determine the server address automatically. Specify it with "--server <ip-or-domain>".'
-    exit 1
+    return 1
   fi
   if [[ ${args[default]} == true ]]; then
     restore_defaults
@@ -945,47 +1085,47 @@ function build_config {
   fi
   if [[ ${config[tgbot]} == 'ON' && -z ${config[tgbot_token]} ]]; then
     echo 'To enable Telegram bot, you have to give the token of bot with --tgbot-token option.'
-    exit 1
+    return 1
   fi
   if [[ ${config[tgbot]} == 'ON' && -z ${config[tgbot_admins]} ]]; then
     echo 'To enable Telegram bot, you have to give the list of authorized Telegram admins (usernames without the leading "@", or numeric user ids) with --tgbot-admins option.'
-    exit 1
+    return 1
   fi
   if [[ ! ${config[server]} =~ ${regex[domain]} && ${config[security]} == 'letsencrypt' ]]; then
     echo 'You have to assign a domain to server with "--server <domain>" option if you want to use "letsencrypt" as TLS certificate.'
-    exit 1
+    return 1
   fi
   if [[ ${config[transport]} == 'ws' && ${config[security]} == 'reality' ]]; then
     echo 'You cannot use "ws" transport with "reality" TLS certificate. Use other transports or change TLS certificate to letsencrypt or selfsigned'
-    exit 1
+    return 1
   fi
   if [[ ${config[transport]} == 'tuic' && ${config[security]} == 'reality' ]]; then
     echo 'You cannot use "tuic" transport with "reality" TLS certificate. Use other transports or change TLS certificate to letsencrypt or selfsigned'
-    exit 1
+    return 1
   fi
   if [[ ${config[transport]} == 'tuic' && ${config[core]} == 'xray' ]]; then
     echo 'You cannot use "tuic" transport with "xray" core. Use other transports or change core to sing-box'
-    exit 1
+    return 1
   fi
   if [[ ${config[transport]} == 'hysteria2' && ${config[security]} == 'reality' ]]; then
     echo 'You cannot use "hysteria2" transport with "reality" TLS certificate. Use other transports or change TLS certificate to letsencrypt or selfsigned'
-    exit 1
+    return 1
   fi
   if [[ ${config[transport]} == 'hysteria2' && ${config[core]} == 'xray' ]]; then
     echo 'You cannot use "hysteria2" transport with "xray" core. Use other transports or change core to sing-box'
-    exit 1
+    return 1
   fi
   if [[ ${config[transport]} == 'shadowtls' && ${config[core]} == 'xray' ]]; then
     echo 'You cannot use "shadowtls" transport with "xray" core. Use other transports or change core to sing-box'
-    exit 1
+    return 1
   fi
   if [[ ${config[transport]} == 'anytls' && ${config[core]} == 'xray' ]]; then
     echo 'You cannot use "anytls" transport with "xray" core. Use other transports or change core to sing-box'
-    exit 1
+    return 1
   fi
   if [[ ${config[transport]} == 'anytls' && ${config[security]} == 'reality' ]]; then
     echo 'You cannot use "anytls" transport with "reality" TLS certificate. Use other transports or change TLS certificate to letsencrypt or selfsigned'
-    exit 1
+    return 1
   fi
   # The optional QUIC co-install is a second inbound on <port>/udp: it needs a
   # TCP main transport (otherwise it would collide with the main inbound) and
@@ -999,17 +1139,17 @@ function build_config {
       ;;
     *)
       echo "Invalid QUIC transport: ${config[quic_transport]} (hysteria2, tuic or off)"
-      exit 1
+      return 1
       ;;
   esac
   if [[ ${config[quic_transport]} != 'OFF' ]]; then
     if [[ ${config[core]} != 'sing-box' ]]; then
       echo "The QUIC co-install (--quic-transport ${config[quic_transport]}) needs the sing-box core; xray has no ${config[quic_transport]} inbound."
-      exit 1
+      return 1
     fi
     if [[ ${config[transport]} == 'tuic' || ${config[transport]} == 'hysteria2' ]]; then
       echo "The main transport is already ${config[transport]}; the QUIC co-install needs a TCP main transport (for example tcp with reality)."
-      exit 1
+      return 1
     fi
   fi
   # Shadowsocks 2022 is a second, plain inbound on a port of its own: it carries
@@ -1020,18 +1160,21 @@ function build_config {
   if [[ -n ${config[ss_port]} ]]; then
     if [[ ! ${config[ss_port]} =~ ${regex[port]} ]] || (( config[ss_port] < 1 || config[ss_port] > 65535 )); then
       echo "Invalid Shadowsocks port: ${config[ss_port]}"
-      exit 1
+      return 1
     fi
     if [[ ${config[ss_port]} == ${config[port]} || ${config[ss_port]} == ${config[http_port]} || ${config[ss_port]} == '80' ]]; then
       echo "The Shadowsocks port (${config[ss_port]}) must differ from the proxy port, the HTTP port and 80."
-      exit 1
+      return 1
     fi
     if [[ ${config[core]} != 'sing-box' ]]; then
       echo 'Shadowsocks 2022 is only generated for the sing-box core; use sing-box or drop --ss-port.'
-      exit 1
+      return 1
     fi
     if [[ -z ${config[ss_key]} ]]; then
-      config[ss_key]=$(openssl rand -base64 16)
+      if ! config[ss_key]=$(openssl rand -base64 16) || [[ -z ${config[ss_key]} ]]; then
+        echo "Failed to generate the Shadowsocks key."
+        return 1
+      fi
     fi
   fi
   # Separate IPv6 host port: empty/OFF shares the main port, and a value equal
@@ -1042,13 +1185,13 @@ function build_config {
   if [[ -n ${config[ipv6_port]:-} ]]; then
     if [[ ! ${config[ipv6_port]} =~ ${regex[port]} ]] || (( config[ipv6_port] < 1 || config[ipv6_port] > 65535 )); then
       echo "Invalid IPv6 port: ${config[ipv6_port]}"
-      exit 1
+      return 1
     fi
     if [[ ${config[ipv6_port]} == ${config[port]} ]]; then
       config[ipv6_port]=""
     elif [[ ${config[ipv6_port]} == ${config[http_port]} || ${config[ipv6_port]} == ${config[ss_port]} || ${config[ipv6_port]} == '80' ]]; then
       echo "The IPv6 port (${config[ipv6_port]}) must differ from the HTTP port, the Shadowsocks port and 80."
-      exit 1
+      return 1
     fi
   fi
   # DNS-01 replaces the HTTP-01 challenge: no inbound port is needed and a
@@ -1062,15 +1205,15 @@ function build_config {
   if [[ -n ${config[dns_provider]} ]]; then
     if [[ ${config[dns_provider]} != 'cloudflare' ]]; then
       echo "Unsupported DNS provider: ${config[dns_provider]} (supported providers: cloudflare)"
-      exit 1
+      return 1
     fi
     if ! needs_certbot; then
       echo 'A DNS provider is only used while a certificate is issued (letsencrypt, or camouflage self).'
-      exit 1
+      return 1
     fi
     if [[ -z ${config[dns_credentials]} || ! -r ${config[dns_credentials]} ]]; then
       echo "The DNS credentials file is missing or unreadable: ${config[dns_credentials]:-<empty>}"
-      exit 1
+      return 1
     fi
   fi
   # The bandwidth pair only means something for hysteria2; a lone value is dropped
@@ -1108,7 +1251,7 @@ function build_config {
     fi
     if [[ ${free_80} != 'true' ]]; then
       echo 'Port 80 must be free for the ACME HTTP-01 challenge (letsencrypt / --camouflage self).'
-      exit 1
+      return 1
     fi
   elif [[ ${config[http_port]} == '80' ]]; then
     # Without an ACME challenge there is no reason to claim port 80.
@@ -1119,7 +1262,7 @@ function build_config {
   # differ - otherwise the second mapping fails and the stack does not start.
   if [[ ${config[http_port]} != 'OFF' && ${config[http_port]} == ${config[port]} ]]; then
     echo "The HTTP port (${config[http_port]}) must differ from the proxy port (${config[port]})."
-    exit 1
+    return 1
   fi
 
   # An explicit --domain always wins: none of the derivations below may silently
@@ -1163,7 +1306,7 @@ function build_config {
       # domain, because the certificate has to be issued for it.
       if [[ ! ${config[server]} =~ ${regex[domain]} ]]; then
         echo '--camouflage self needs a domain in --server: a real certificate is issued for it.'
-        exit 1
+        return 1
       fi
       if [[ -n ${args[domain]} && ${args[domain]%%:*} != ${config[server]} ]]; then
         echo "Note: --camouflage self serves the certificate of ${config[server]}; the SNI is set to it and --domain is ignored."
@@ -1212,14 +1355,14 @@ function build_config {
                                          -z ${config[warp_interface_ipv4]} || \
                                          -z ${config[warp_interface_ipv6]} ) ]]; }; then
     config[warp]='OFF'
-    warp_create_account || exit 1
+    warp_create_account || return 1
     config[warp]='ON'
   fi
   if [[ -n "${args[warp_license]}" && ( -z "${config_file[warp_license]}" || "${args[warp_license]}" != "${config_file[warp_license]}" ) ]]; then
     if ! warp_add_license "${config[warp_id]}" "${config[warp_token]}" "${args[warp_license]}"; then
       config[warp_license]=""
       echo "WARP+ license error! Please check your license and try again."
-      exit 1
+      return 1
     fi 
   fi
 }
@@ -1249,50 +1392,122 @@ function update_config_file {
   local line
   local temp_file
   local -A handled
-  mkdir -p "${config_path}"
-  touch "${path[config]}"
-  temp_file=$(mktemp "${config_path}/.config.XXXXXX")
-  while IFS= read -r line || [[ -n ${line} ]]; do
-    if [[ ${line} != *=* ]]; then
-      printf '%s\n' "${line}" >> "${temp_file}"
-      continue
-    fi
-    key=${line%%=*}
-    if [[ ${key} =~ ^[a-zA-Z0-9_]+$ && -n ${config_item_lookup[${key}]:-} ]]; then
-      printf '%s=%s\n' "${key}" "${config[${key}]}" >> "${temp_file}"
-      handled["${key}"]=1
-    else
-      printf '%s\n' "${line}" >> "${temp_file}"
-    fi
-  done < "${path[config]}"
-  for item in "${config_items[@]}"; do
-    if [[ -z ${handled[${item}]:-} ]]; then
-      printf '%s=%s\n' "${item}" "${config[${item}]}" >> "${temp_file}"
-    fi
-  done
-  mv -f "${temp_file}" "${path[config]}"
-  mark_config_dirty
+  mkdir -p "${config_path}" || return 1
+  touch "${path[config]}" || return 1
+  temp_file=$(mktemp "${path[config]}.XXXXXX") || return 1
+  register_temp_path "${temp_file}"
+  if ! {
+    while IFS= read -r line || [[ -n ${line} ]]; do
+      if [[ ${line} != *=* ]]; then
+        printf '%s\n' "${line}"
+        continue
+      fi
+      key=${line%%=*}
+      if [[ ${key} =~ ^[a-zA-Z0-9_]+$ && -n ${config_item_lookup[${key}]:-} ]]; then
+        printf '%s=%s\n' "${key}" "${config[${key}]}"
+        handled["${key}"]=1
+      else
+        printf '%s\n' "${line}"
+      fi
+    done < "${path[config]}"
+    for item in "${config_items[@]}"; do
+      if [[ -z ${handled[${item}]:-} ]]; then
+        printf '%s=%s\n' "${item}" "${config[${item}]}"
+      fi
+    done
+  } > "${temp_file}"; then
+    rm -f "${temp_file}"
+    echo "Failed to write ${path[config]}." >&2
+    return 1
+  fi
+  if ! chmod 600 "${temp_file}" || ! mv -f "${temp_file}" "${path[config]}"; then
+    rm -f "${temp_file}"
+    echo "Failed to replace ${path[config]}." >&2
+    return 1
+  fi
+  mark_config_dirty || return 1
+  return 0
 }
 
 function update_users_file {
   local user
   local temp_file
-  mkdir -p "${config_path}"
-  temp_file=$(mktemp "${config_path}/.users.XXXXXX")
-  for user in "${!users[@]}"; do
-    printf '%s=%s\n' "${user}" "${users[${user}]}" >> "${temp_file}"
-  done
-  mv -f "${temp_file}" "${path[users]}"
-  mark_config_dirty
+  mkdir -p "${config_path}" || return 1
+  temp_file=$(mktemp "${path[users]}.XXXXXX") || return 1
+  register_temp_path "${temp_file}"
+  if ! {
+    for user in "${!users[@]}"; do
+      printf '%s=%s\n' "${user}" "${users[${user}]}"
+    done
+  } > "${temp_file}"; then
+    rm -f "${temp_file}"
+    echo "Failed to write ${path[users]}." >&2
+    return 1
+  fi
+  if ! chmod 600 "${temp_file}" || ! mv -f "${temp_file}" "${path[users]}"; then
+    rm -f "${temp_file}"
+    echo "Failed to replace ${path[users]}." >&2
+    return 1
+  fi
+  mark_config_dirty || return 1
+  return 0
+}
+
+# Save helpers for the menus: report a failed write or reload instead of letting
+# it disappear under the menu's `set +e`.
+function save_config_changes {
+  local old_reload_pending=${RELOAD_PENDING:-0}
+  if ! update_config_file; then
+    RELOAD_PENDING=${old_reload_pending}
+    if declare -F message_box >/dev/null 2>&1; then
+      message_box "Save Failed" "The configuration could not be saved or applied. Check the service logs and try again."
+    fi
+    return 1
+  fi
+  return 0
+}
+
+function save_users_changes {
+  local old_reload_pending=${RELOAD_PENDING:-0}
+  if ! update_users_file; then
+    RELOAD_PENDING=${old_reload_pending}
+    if declare -F message_box >/dev/null 2>&1; then
+      message_box "Save Failed" "The user list could not be saved or applied. Check the service logs and try again."
+    fi
+    return 1
+  fi
+  return 0
 }
 
 function generate_keys {
   local key_pair
-  key_pair=$(docker run --rm ${image[sing-box]} generate reality-keypair)
-  config_file[public_key]=$(echo "${key_pair}" | grep 'PublicKey' | awk '{print $2}')
-  config_file[private_key]=$(echo "${key_pair}" | grep 'PrivateKey' | awk '{print $2}')
-  config_file[short_id]=$(openssl rand -hex 8)
-  config_file[service_path]=$(openssl rand -hex 4)
+  local public_key
+  local private_key
+  local short_id
+  local service_path
+  if ! key_pair=$(docker run --rm ${image[sing-box]} generate reality-keypair); then
+    echo "Failed to generate the Reality key pair." >&2
+    return 1
+  fi
+  public_key=$(echo "${key_pair}" | grep 'PublicKey' | awk '{print $2}')
+  private_key=$(echo "${key_pair}" | grep 'PrivateKey' | awk '{print $2}')
+  if [[ -z ${public_key} || -z ${private_key} ]]; then
+    echo "Failed to generate the Reality key pair." >&2
+    return 1
+  fi
+  if ! short_id=$(openssl rand -hex 8) || [[ -z ${short_id} ]]; then
+    echo "Failed to generate the short id." >&2
+    return 1
+  fi
+  if ! service_path=$(openssl rand -hex 4) || [[ -z ${service_path} ]]; then
+    echo "Failed to generate the service path." >&2
+    return 1
+  fi
+  config_file[public_key]=${public_key}
+  config_file[private_key]=${private_key}
+  config_file[short_id]=${short_id}
+  config_file[service_path]=${service_path}
+  return 0
 }
 
 # Brings one compose project down, then makes sure its containers are really gone.
@@ -1360,14 +1575,22 @@ function install_packages {
     return 0
   fi
   if command -v apt >/dev/null 2>&1; then
-    apt update
-    DEBIAN_FRONTEND=noninteractive apt install "${packages[@]}" -y
+    if ! apt update || ! DEBIAN_FRONTEND=noninteractive apt install "${packages[@]}" -y; then
+      echo "Installing packages with apt has been failed!" >&2
+      return 1
+    fi
     return 0
   fi
   if command -v yum >/dev/null 2>&1; then
-    yum makecache
+    if ! yum makecache; then
+      echo "Installing packages with yum has been failed!" >&2
+      return 1
+    fi
     yum install epel-release -y || true
-    yum install "${packages[@]}" -y
+    if ! yum install "${packages[@]}" -y; then
+      echo "Installing packages with yum has been failed!" >&2
+      return 1
+    fi
     return 0
   fi
   echo "OS is not supported!"
@@ -1376,12 +1599,31 @@ function install_packages {
 
 function install_docker {
   if ! command -v docker >/dev/null 2>&1; then
-    curl -fsSL -m 30 https://get.docker.com | bash
+    local install_script
+    install_script=$(mktemp) || {
+      echo "Docker installation has been failed!" >&2
+      return 1
+    }
+    register_temp_path "${install_script}"
+    if ! curl -fsSL -m 30 https://get.docker.com -o "${install_script}"; then
+      rm -f "${install_script}"
+      echo "Docker installation has been failed!" >&2
+      return 1
+    fi
+    if ! bash "${install_script}"; then
+      rm -f "${install_script}"
+      echo "Docker installation has been failed!" >&2
+      return 1
+    fi
+    rm -f "${install_script}"
     if ! command -v docker >/dev/null 2>&1; then
       echo "Docker installation has been failed!" >&2
       return 1
     fi
-    systemctl enable --now docker
+    if ! systemctl enable --now docker; then
+      echo "Docker service could not be enabled and started!" >&2
+      return 1
+    fi
     docker_cmd="docker compose"
     return 0
   fi
@@ -1404,7 +1646,10 @@ function install_docker {
     echo "Docker compose installation has been failed!" >&2
     return 1
   fi
-  chmod +x /usr/local/bin/docker-compose
+  if ! chmod +x /usr/local/bin/docker-compose; then
+    echo "Docker compose installation has been failed!" >&2
+    return 1
+  fi
   docker_cmd="docker-compose"
   return 0
 }
@@ -1588,7 +1833,7 @@ ${haproxy_cert_volume}
   # on every command. Do not add it back - see the guard in install_docker,
   # which keeps this file away from Compose v1 (v1 reads a version-less file
   # as the legacy format, where the top-level keys are service names).
-  cat >"${path[compose]}" <<EOF
+  atomic_write "${path[compose]}" <<EOF || return 1
 networks:
   vrbox:
     driver: bridge
@@ -1692,7 +1937,7 @@ function generate_tgbot_compose {
     bot_volumes="    - /var/run/docker.sock:/var/run/docker.sock:ro
     - ../:${config_path}"
   fi
-  cat >"${path[tgbot_compose]}" <<EOF
+  atomic_write "${path[tgbot_compose]}" <<EOF || return 1
 networks:
   tgbot:
     driver: bridge
@@ -1725,11 +1970,11 @@ EOF
 # written when nothing is there yet, so a site put in place by the operator is
 # never overwritten by an upgrade.
 function generate_website {
-  mkdir -p "${config_path}/website"
   if [[ -e "${path[website]}" ]]; then
     return 0
   fi
-  cat >"${path[website]}" <<EOF
+  mkdir -p "${config_path}/website" || return 1
+  atomic_write "${path[website]}" <<EOF || return 1
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1755,6 +2000,7 @@ EOF
 }
 
 function generate_haproxy_config {
+  local temp_file
   # reality / shadowtls: the engine has to see the TLS handshake exactly as the
   # client sent it (REALITY inspects it itself), so haproxy is a pure TCP front.
   # It waits for the ClientHello, reads the SNI out of it and forwards the very
@@ -1762,7 +2008,7 @@ function generate_haproxy_config {
   # browser opening https://<ip>, a probe with any other host name - goes to
   # nginx, which terminates TLS and serves ./website.
   if engine_owns_tls; then
-    cat >"${path[haproxy]}" <<EOF
+    atomic_write "${path[haproxy]}" <<EOF || return 1
 defaults
   mode tcp
   timeout connect 5s
@@ -1793,7 +2039,9 @@ backend website
 EOF
     return 0
   fi
-echo "
+  temp_file=$(mktemp "${path[haproxy]}.XXXXXX") || return 1
+  register_temp_path "${temp_file}"
+  if ! echo "
 global
   ssl-default-bind-options ssl-min-ver TLSv1.2
 defaults
@@ -1858,7 +2106,16 @@ backend certbot
 backend default
   mode http
   server nginx nginx:80
-" | grep -vE '^\s*$' > "${path[haproxy]}"
+" | grep -vE '^\s*$' > "${temp_file}"; then
+    rm -f "${temp_file}"
+    echo "Failed to generate the HAProxy configuration." >&2
+    return 1
+  fi
+  if ! chmod 644 "${temp_file}" || ! mv -f "${temp_file}" "${path[haproxy]}"; then
+    rm -f "${temp_file}"
+    echo "Failed to install the HAProxy configuration." >&2
+    return 1
+  fi
 }
 
 # In the passthrough modes haproxy must not terminate TLS, so nginx owns the
@@ -1870,7 +2127,7 @@ backend default
 # backend permanently DOWN (ECONNREFUSED), and a probe that offers a non-proxy SNI
 # to the proxy port gets a closed connection instead of the website.
 function generate_nginx_config {
-  cat >"${path[nginx_conf]}" <<EOF
+  atomic_write "${path[nginx_conf]}" <<EOF || return 1
 server {
   listen 80 default_server;
   listen [::]:80 default_server;
@@ -1908,7 +2165,7 @@ function generate_certbot_script {
     certbot_names="${certbot_names}
     -d '*.${config[server]}' \\"
   fi
-  cat >"${path[certbot_startup]}" << EOF
+  atomic_write "${path[certbot_startup]}" << EOF || return 1
 #!/bin/sh
 trap exit TERM
 fullchain_path=/etc/letsencrypt/live/${config[server]}/fullchain.pem
@@ -1953,7 +2210,7 @@ EOF
 }
 
 function generate_certbot_deployhook {
-  cat >"${path[certbot_deployhook]}" << EOF
+  atomic_write "${path[certbot_deployhook]}" 755 << EOF || return 1
 #!/bin/sh
 cert_path=\$1
 compose_project=\$2
@@ -1969,7 +2226,10 @@ while [ \$i -le \$# ]; do
   i=\$((i+1))
 done
 EOF
-  chmod +x "${path[certbot_deployhook]}"
+  if ! chmod +x "${path[certbot_deployhook]}"; then
+    echo "Failed to mark the certbot deploy hook executable." >&2
+    return 1
+  fi
 }
 
 function generate_certbot_dockerfile {
@@ -1980,7 +2240,7 @@ function generate_certbot_dockerfile {
     dns_plugin="
 RUN pip install --no-cache-dir certbot-dns-${config[dns_provider]}"
   fi
-  cat >"${path[certbot_dockerfile]}" << EOF
+  atomic_write "${path[certbot_dockerfile]}" << EOF || return 1
 FROM ${image[certbot]}
 RUN apk add --no-cache docker-cli-compose curl uuidgen${dns_plugin}
 EOF
@@ -1991,7 +2251,7 @@ function generate_tgbot_dockerfile {
   if [[ -r ${path[tgbot_dockerfile]} ]]; then
     previous=$(cat "${path[tgbot_dockerfile]}")
   fi
-  cat >"${path[tgbot_dockerfile]}" << EOF
+  atomic_write "${path[tgbot_dockerfile]}" << EOF || return 1
 FROM ${image[python]}
 WORKDIR ${config_path}/tgbot
 RUN apk add --no-cache docker-cli-compose curl bash libqrencode-tools sudo openssl jq zip unzip
@@ -2078,14 +2338,99 @@ function install_local_script_copy {
 }
 
 function generate_selfsigned_certificate {
-  openssl ecparam -name prime256v1 -genkey -out "${path[server_key]}"
-  openssl req -new -key "${path[server_key]}" -out /tmp/server.csr -subj "/CN=${config[server]}"
-  openssl x509 -req -days 365 -in /tmp/server.csr -signkey "${path[server_key]}" -out "${path[server_crt]}"
-  cat "${path[server_key]}" "${path[server_crt]}" > "${path[server_pem]}"
+  local cert_dir
+  local key_tmp
+  local csr_tmp
+  local crt_tmp
+  local pem_tmp
+  local backup_dir
+  local rc=0
+  cert_dir=$(dirname "${path[server_key]}")
+  mkdir -p "${cert_dir}" || return 1
+  key_tmp=$(mktemp "${path[server_key]}.XXXXXX") || return 1
+  register_temp_path "${key_tmp}"
+  csr_tmp=$(mktemp "${path[server_key]}.csr.XXXXXX") || {
+    rm -f "${key_tmp}"
+    return 1
+  }
+  register_temp_path "${csr_tmp}"
+  crt_tmp=$(mktemp "${path[server_crt]}.XXXXXX") || {
+    rm -f "${key_tmp}" "${csr_tmp}"
+    return 1
+  }
+  register_temp_path "${crt_tmp}"
+  pem_tmp=$(mktemp "${path[server_pem]}.XXXXXX") || {
+    rm -f "${key_tmp}" "${csr_tmp}" "${crt_tmp}"
+    return 1
+  }
+  register_temp_path "${pem_tmp}"
+  if ! openssl ecparam -name prime256v1 -genkey -out "${key_tmp}" \
+    || ! openssl req -new -key "${key_tmp}" -out "${csr_tmp}" -subj "/CN=${config[server]}" \
+    || ! openssl x509 -req -days 365 -in "${csr_tmp}" -signkey "${key_tmp}" -out "${crt_tmp}"; then
+    rm -f "${key_tmp}" "${csr_tmp}" "${crt_tmp}" "${pem_tmp}"
+    echo "Failed to generate the self-signed certificate." >&2
+    return 1
+  fi
+  if ! cat "${key_tmp}" "${crt_tmp}" > "${pem_tmp}"; then
+    rm -f "${key_tmp}" "${csr_tmp}" "${crt_tmp}" "${pem_tmp}"
+    echo "Failed to assemble the self-signed certificate bundle." >&2
+    return 1
+  fi
   # The official engine images drop privileges (xray runs as uid 65532), so the
   # mounted material has to stay world readable even under a strict umask.
-  chmod 644 "${path[server_key]}" "${path[server_crt]}" "${path[server_pem]}"
-  rm -f /tmp/server.csr
+  if ! chmod 644 "${key_tmp}" "${crt_tmp}" "${pem_tmp}"; then
+    rm -f "${key_tmp}" "${csr_tmp}" "${crt_tmp}" "${pem_tmp}"
+    echo "Failed to set the certificate permissions." >&2
+    return 1
+  fi
+  # Keep a copy of the material being replaced so a failed move can restore it.
+  backup_dir=$(mktemp -d "${cert_dir}/.selfsigned.XXXXXX") || {
+    rm -f "${key_tmp}" "${csr_tmp}" "${crt_tmp}" "${pem_tmp}"
+    return 1
+  }
+  register_temp_path "${backup_dir}"
+  if [[ -e ${path[server_key]} ]] && ! cp -p "${path[server_key]}" "${backup_dir}/server.key"; then
+    rc=1
+  fi
+  if [[ ${rc} -eq 0 && -e ${path[server_crt]} ]] && ! cp -p "${path[server_crt]}" "${backup_dir}/server.crt"; then
+    rc=1
+  fi
+  if [[ ${rc} -eq 0 && -e ${path[server_pem]} ]] && ! cp -p "${path[server_pem]}" "${backup_dir}/server.pem"; then
+    rc=1
+  fi
+  if [[ ${rc} -eq 0 ]]; then
+    mv -f "${key_tmp}" "${path[server_key]}" || rc=1
+  fi
+  if [[ ${rc} -eq 0 ]]; then
+    mv -f "${crt_tmp}" "${path[server_crt]}" || rc=1
+  fi
+  if [[ ${rc} -eq 0 ]]; then
+    mv -f "${pem_tmp}" "${path[server_pem]}" || rc=1
+  fi
+  if [[ ${rc} -ne 0 ]]; then
+    if [[ -e ${backup_dir}/server.key ]]; then
+      mv -f "${backup_dir}/server.key" "${path[server_key]}" 2>/dev/null || true
+    else
+      rm -f "${path[server_key]}"
+    fi
+    if [[ -e ${backup_dir}/server.crt ]]; then
+      mv -f "${backup_dir}/server.crt" "${path[server_crt]}" 2>/dev/null || true
+    else
+      rm -f "${path[server_crt]}"
+    fi
+    if [[ -e ${backup_dir}/server.pem ]]; then
+      mv -f "${backup_dir}/server.pem" "${path[server_pem]}" 2>/dev/null || true
+    else
+      rm -f "${path[server_pem]}"
+    fi
+    rm -f "${key_tmp}" "${csr_tmp}" "${crt_tmp}" "${pem_tmp}"
+    rm -rf "${backup_dir}"
+    echo "Failed to install the self-signed certificate." >&2
+    return 1
+  fi
+  rm -f "${csr_tmp}"
+  rm -rf "${backup_dir}"
+  return 0
 }
 
 function generate_engine_config {
@@ -2231,7 +2576,7 @@ function generate_engine_config {
     # but warns; a detour to "internet" sends the engine into a restart loop;
     # and omitting the client warns "implicit default HTTP client ... deprecated".
     # "sing-box check" accepts all four, so this has to be validated with "run".
-    cat >"${path[engine]}" <<EOF
+    atomic_write "${path[engine]}" <<EOF || return 1
 {
   "log": {
     "level": "error",
@@ -2466,7 +2811,7 @@ EOF
       fi
       users_object=${users_object}'{"id": "'"${users[${user}]}"'", "flow": "'"$([[ ${config[transport]} == 'tcp' ]] && echo 'xtls-rprx-vision' || true)"'", "email": "'"${user}"'"}'
     done
-    cat >"${path[engine]}" <<EOF
+    atomic_write "${path[engine]}" <<EOF || return 1
 {
   "log": {
     "loglevel": "error"
@@ -2585,39 +2930,49 @@ EOF
 EOF
   fi
   if [[ -r ${config_path}/${config[core]}.patch ]]; then
-    if ! jq empty ${config_path}/${config[core]}.patch; then
-      echo "${config[core]}.patch is not a valid json file. Fix it or remove it!"
-      exit 1
+    if ! jq empty "${config_path}/${config[core]}.patch"; then
+      echo "${config[core]}.patch is not a valid json file. Fix it or remove it!" >&2
+      return 1
     fi
-    temp_file=$(mktemp)
-    jq -s add ${path[engine]} ${config_path}/${config[core]}.patch > ${temp_file}
-    mv ${temp_file} ${path[engine]}
+    temp_file=$(mktemp "${path[engine]}.XXXXXX") || return 1
+    register_temp_path "${temp_file}"
+    if ! jq -s add "${path[engine]}" "${config_path}/${config[core]}.patch" > "${temp_file}"; then
+      rm -f "${temp_file}"
+      echo "Failed to apply ${config[core]}.patch." >&2
+      return 1
+    fi
+    if ! chmod 644 "${temp_file}" || ! mv -f "${temp_file}" "${path[engine]}"; then
+      rm -f "${temp_file}"
+      echo "Failed to install the patched engine configuration." >&2
+      return 1
+    fi
   fi
+  return 0
 }
 
 function generate_config {
-  generate_docker_compose
-  generate_engine_config
-  generate_website
-  generate_haproxy_config
-  mkdir -p "${config_path}/certificate"
+  generate_docker_compose || return 1
+  generate_engine_config || return 1
+  generate_website || return 1
+  generate_haproxy_config || return 1
+  mkdir -p "${config_path}/certificate" || return 1
   if engine_owns_tls; then
     # nginx terminates the website TLS here, so it needs the certificate too.
-    generate_nginx_config
+    generate_nginx_config || return 1
   fi
   if [[ ! -r "${path[server_pem]}" || ! -r "${path[server_crt]}" || ! -r "${path[server_key]}" ]]; then
-    generate_selfsigned_certificate
+    generate_selfsigned_certificate || return 1
   fi
   if needs_certbot; then
-    mkdir -p "${config_path}/certbot"
-    generate_certbot_deployhook
-    generate_certbot_dockerfile
-    generate_certbot_script
+    mkdir -p "${config_path}/certbot" || return 1
+    generate_certbot_deployhook || return 1
+    generate_certbot_dockerfile || return 1
+    generate_certbot_script || return 1
   fi
   if [[ ${config[tgbot]} == "ON" ]]; then
-    mkdir -p "${config_path}/tgbot"
-    generate_tgbot_compose
-    generate_tgbot_dockerfile
+    mkdir -p "${config_path}/tgbot" || return 1
+    generate_tgbot_compose || return 1
+    generate_tgbot_dockerfile || return 1
     # A failed refresh must not abort the whole run: keep the copy from the
     # previous installation and only warn.
     if ! download_tgbot_script; then
@@ -2635,6 +2990,7 @@ function generate_config {
   if ! install_local_script_copy; then
     echo "Warning: could not place vrbox.sh in ${config_path}; save this script to a file and run it again to retry." >&2
   fi
+  return 0
 }
 
 function get_ipv6 {
@@ -3215,7 +3571,7 @@ function upgrade {
   # would leave containers behind that keep holding the proxy port, so it is
   # torn down before the new stack starts.
   if ! ${docker_cmd} ls | grep ${compose_project} >/dev/null && [[ -r ${path[compose]} ]]; then
-    ${docker_cmd} --project-directory ${config_path} down --remove-orphans --timeout 2
+    ${docker_cmd} --project-directory ${config_path} down --remove-orphans --timeout 2 || true
   fi
 }
 
@@ -3322,6 +3678,7 @@ function main_menu {
 
 function add_user_menu {
   local username
+  local uuid
   local message
   while true; do
     username=$(ui_input "Add New User" "Enter the username (A-Z, a-z and 0-9 only):")
@@ -3336,8 +3693,15 @@ function add_user_menu {
       message_box "Invalid Username" '"'"${username}"'" already exists.'
       continue
     fi
-    users[$username]=$(cat /proc/sys/kernel/random/uuid)
-    update_users_file
+    if ! uuid=$(cat /proc/sys/kernel/random/uuid) || [[ -z ${uuid} ]]; then
+      message_box "Add New User" "Could not generate a user id."
+      continue
+    fi
+    users[$username]=${uuid}
+    if ! save_users_changes; then
+      unset users["${username}"]
+      continue
+    fi
     if ! ui_yesno "Add New User" 'User "'"${username}"'" has been created.\n\nShow the client configuration now?' y; then
       break
     fi
@@ -3347,6 +3711,7 @@ function add_user_menu {
 
 function delete_user_menu {
   local username
+  local old_id
   while true; do
     username=$(list_users_menu "Delete User")
     if [[ $? -ne 0 ]]; then
@@ -3359,8 +3724,12 @@ function delete_user_menu {
     if ! ui_yesno "Delete User" "Delete the user ${username}?\n\nIts client configuration stops working immediately."; then
       continue
     fi
+    old_id="${users[${username}]}"
     unset users["${username}"]
-    update_users_file
+    if ! save_users_changes; then
+      users["${username}"]="${old_id}"
+      continue
+    fi
     message_box "Delete User" 'User "'"${username}"'" has been deleted.'
   done
 }
@@ -3522,10 +3891,17 @@ function restart_menu {
   if ! ui_yesno "Restart Services" "Restart the containers now?"; then
     return
   fi
-  restart_docker_compose
-  if [[ ${config[tgbot]} == 'ON' ]]; then
-    restart_tgbot_compose
+  if ! restart_docker_compose; then
+    message_box "Restart Failed" "The VRbox containers could not be restarted. Check the compose output above."
+    return 1
   fi
+  if [[ ${config[tgbot]} == 'ON' ]]; then
+    if ! restart_tgbot_compose; then
+      message_box "Restart Failed" "The Telegram bot container could not be restarted. Check the compose output above."
+      return 1
+    fi
+  fi
+  return 0
 }
 
 # Uninstall is destructive and irreversible: keys, users and the website all go
@@ -3544,23 +3920,47 @@ function uninstall_menu {
 }
 
 function regenerate_menu {
+  local old_public_key=${config[public_key]:-}
+  local old_private_key=${config[private_key]:-}
+  local old_short_id=${config[short_id]:-}
   if ! ui_yesno "Regenerate Keys" "Regenerate the keys now?\n\nEvery client has to be given the new configuration afterwards, because the current one stops working."; then
     return
   fi
-  generate_keys
+  if ! generate_keys; then
+    message_box "Regenerate Keys Failed" "The Reality key pair could not be regenerated."
+    return 1
+  fi
   config[public_key]=${config_file[public_key]}
   config[private_key]=${config_file[private_key]}
   config[short_id]=${config_file[short_id]}
-  update_config_file
+  if ! save_config_changes; then
+    config[public_key]=${old_public_key}
+    config[private_key]=${old_private_key}
+    config[short_id]=${old_short_id}
+    return 1
+  fi
   message_box "Regenerate keys" "All keys has been regenerated."
 }
 
 function restore_defaults_menu {
+  local key
+  local -A old_config=()
   if ! ui_yesno "Restore Default Config" "Restore the default configuration?"; then
     return
   fi
+  for key in "${!config[@]}"; do
+    old_config["$key"]="${config[$key]}"
+  done
   restore_defaults
-  update_config_file
+  if ! save_config_changes; then
+    for key in "${!config[@]}"; do
+      unset 'config[$key]'
+    done
+    for key in "${!old_config[@]}"; do
+      config["$key"]="${old_config[$key]}"
+    done
+    return 1
+  fi
   message_box "Restore Default Config" "All configurations has been restored to their defaults."
 }
 
@@ -3669,6 +4069,14 @@ function config_core_menu {
       message_box 'Invalid Configuration' 'You cannot use "xray" core with "shadowtls" transport. Change core to "sing-box" or use other transports'
       continue
     fi
+    if [[ ${core} == 'xray' && ${config[transport]} == 'anytls' ]]; then
+      message_box 'Invalid Configuration' 'You cannot use "xray" core with "anytls" transport. Change core to "sing-box" or use other transports'
+      continue
+    fi
+    if [[ ${core} == 'xray' && -n ${config[ss_port]:-} && ${config[ss_port]} != 'OFF' ]]; then
+      message_box 'Invalid Configuration' 'The Shadowsocks co-install needs "sing-box". Turn it off before switching to "xray"'
+      continue
+    fi
     if [[ ${core} == 'xray' && ${config[quic_transport]:-OFF} != 'OFF' ]]; then
       message_box 'Invalid Configuration' 'The QUIC co-install needs "sing-box". Turn the co-install off before switching to "xray"'
       continue
@@ -3678,7 +4086,9 @@ function config_core_menu {
       config[core_version]=""
     fi
     config[core]=$core
-    update_config_file
+    if ! save_config_changes; then
+      return 1
+    fi
     break
   done
 }
@@ -3715,7 +4125,9 @@ function config_server_menu {
         config[domain]="${server}"
       fi
     fi
-    update_config_file
+    if ! save_config_changes; then
+      return 1
+    fi
     break
   done
 }
@@ -3775,7 +4187,9 @@ function config_transport_menu {
       config[domain]="${defaults[domain]}"
     fi
     config[transport]=$transport
-    update_config_file
+    if ! save_config_changes; then
+      return 1
+    fi
     break
   done
 }
@@ -3803,7 +4217,9 @@ function config_quic_menu {
       fi
     fi
     config[quic_transport]=${quic}
-    update_config_file
+    if ! save_config_changes; then
+      return 1
+    fi
     break
   done
 }
@@ -3837,7 +4253,9 @@ function config_camouflage_menu {
         config[domain]="${camouflage%%:*}"
       fi
     fi
-    update_config_file
+    if ! save_config_changes; then
+      return 1
+    fi
     break
   done
 }
@@ -3865,7 +4283,9 @@ function config_sni_domain_menu {
     if [[ ${config[security]} == 'reality' || ${config[transport]} == 'shadowtls' ]]; then
       config[camouflage]="${sni_domain%%:*}"
     fi
-    update_config_file
+    if ! save_config_changes; then
+      return 1
+    fi
     break
   done
 }
@@ -3895,6 +4315,10 @@ function config_security_menu {
     fi
     if [[ ${config[transport]} == 'hysteria2' && ${security} == 'reality' ]]; then
       message_box 'Invalid Configuration' 'You cannot use "reality" TLS certificate with "hysteria2" transport. Change TLS certificate to "letsencrypt" or "selfsigned" or use other transports'
+      continue
+    fi
+    if [[ ${config[transport]} == 'anytls' && ${security} == 'reality' ]]; then
+      message_box 'Invalid Configuration' 'You cannot use "reality" TLS certificate with "anytls" transport. Change TLS certificate to "letsencrypt" or "selfsigned" or use other transports'
       continue
     fi
     if [[ ${security} == 'letsencrypt' ]]; then
@@ -3928,7 +4352,9 @@ function config_security_menu {
       config[domain]="${config[domain]%%:*}"
     fi
     config[security]="${security}"
-    update_config_file
+    if ! save_config_changes; then
+      return 1
+    fi
     break
   done
 }
@@ -3956,8 +4382,18 @@ function config_port_menu {
       message_box "Invalid Port" "The proxy port must differ from the website port (${config[http_port]})."
       continue
     fi
+    if [[ -n ${config[ss_port]:-} && ${port} -eq ${config[ss_port]} ]]; then
+      message_box "Invalid Port" "The proxy port must differ from the Shadowsocks port (${config[ss_port]})."
+      continue
+    fi
+    if [[ -n ${config[ipv6_port]:-} && ${port} -eq ${config[ipv6_port]} ]]; then
+      message_box "Invalid Port" "The proxy port must differ from the IPv6 proxy port (${config[ipv6_port]})."
+      continue
+    fi
     config[port]=$port
-    update_config_file
+    if ! save_config_changes; then
+      return 1
+    fi
     break
   done
 }
@@ -3969,7 +4405,9 @@ function config_http_port_menu {
   # overwrite anyway (and rejecting the mandatory 80) is worse than doing nothing.
   if needs_certbot; then
     config[http_port]=80
-    update_config_file
+    if ! save_config_changes; then
+      return 1
+    fi
     message_box "HTTP Port" "This mode serves the ACME HTTP-01 challenge on port 80 (letsencrypt, or camouflage self); the HTTP port has been kept at 80."
     return
   fi
@@ -3990,10 +4428,18 @@ function config_http_port_menu {
     elif [[ ${http_port} -eq ${config[port]} ]]; then
       message_box "Port In Use" "Port ${config[port]} belongs to the proxy; pick another port for the website."
       continue
+    elif [[ -n ${config[ss_port]:-} && ${http_port} -eq ${config[ss_port]} ]]; then
+      message_box "Port In Use" "Port ${config[ss_port]} belongs to Shadowsocks; pick another port for the website."
+      continue
+    elif [[ -n ${config[ipv6_port]:-} && ${http_port} -eq ${config[ipv6_port]} ]]; then
+      message_box "Port In Use" "Port ${config[ipv6_port]} belongs to the IPv6 proxy; pick another port for the website."
+      continue
     else
       config[http_port]=${http_port}
     fi
-    update_config_file
+    if ! save_config_changes; then
+      return 1
+    fi
     break
   done
 }
@@ -4008,7 +4454,9 @@ function config_safenet_menu {
     return
   fi
   config[safenet]=$([[ $safenet == 'Enable' ]] && echo ON || echo OFF)
-  update_config_file
+  if ! save_config_changes; then
+    return 1
+  fi
 }
 
 function config_bbr_menu {
@@ -4021,10 +4469,15 @@ function config_bbr_menu {
     return
   fi
   config[bbr]=$([[ $bbr == 'Enable' ]] && echo ON || echo OFF)
-  update_config_file
+  if ! save_config_changes; then
+    return 1
+  fi
   # Unlike the other toggles this one is not carried by a container config, so
   # the kernel is updated here instead of waiting for the next invocation.
-  tune_kernel
+  if ! tune_kernel; then
+    message_box "BBR" "The kernel settings could not be written."
+    return 1
+  fi
   message_box "BBR" "BBR: $(bbr_summary)"
 }
 
@@ -4049,6 +4502,9 @@ function config_warp_menu {
       if [[ -n ${config[warp_id]} && -n ${config[warp_token]} ]]; then
         warp_delete_account "${config[warp_id]}" "${config[warp_token]}"
       fi
+      if ! save_config_changes; then
+        return 1
+      fi
       return
     fi
     if [[ -z ${config[warp_private_key]} || \
@@ -4057,7 +4513,10 @@ function config_warp_menu {
           -z ${config[warp_client_id]} || \
           -z ${config[warp_interface_ipv4]} || \
           -z ${config[warp_interface_ipv6]} ]]; then
-      temp_file=$(mktemp)
+      if ! temp_file=$(mktemp); then
+        message_box "WARP account creation error" "Could not create a temporary file."
+        continue
+      fi
       warp_create_account > "${temp_file}"
       exit_code=$?
       error=$(< "${temp_file}")
@@ -4081,7 +4540,10 @@ function config_warp_menu {
         continue
       fi
       if [[ -n "${warp_license}" ]]; then
-        temp_file=$(mktemp)
+        if ! temp_file=$(mktemp); then
+          message_box "WARP license error" "Could not create a temporary file."
+          continue
+        fi
         warp_add_license "${config[warp_id]}" "${config[warp_token]}" "${warp_license}" > "${temp_file}"
         exit_code=$?
         error=$(< "${temp_file}")
@@ -4091,7 +4553,11 @@ function config_warp_menu {
           continue
         fi
       fi
-      update_config_file
+      if ! save_config_changes; then
+        config[warp]=$old_warp
+        config[warp_license]=$old_warp_license
+        return 1
+      fi
       return
     done
   done
@@ -4116,7 +4582,9 @@ function config_tgbot_menu {
     fi
     if [[ $tgbot == 'Disable' ]]; then
       config[tgbot]=OFF
-      update_config_file
+      if ! save_config_changes; then
+        return 1
+      fi
       return
     fi
     config[tgbot]=ON
@@ -4144,7 +4612,12 @@ function config_tgbot_menu {
           continue
         fi
         config[tgbot_admins]=$tgbot_admins
-        update_config_file
+        if ! save_config_changes; then
+          config[tgbot]=$old_tgbot
+          config[tgbot_token]=$old_tgbot_token
+          config[tgbot_admins]=$old_tgbot_admins
+          return 1
+        fi
         return
       done
     done
@@ -4216,11 +4689,14 @@ function restore_backup_menu {
       backup_password=''
     fi
     if result=$(restore "${backup_file}" "${backup_password}" 2>&1); then
-      parse_config_file
-      parse_users_file
-      build_config
-      update_config_file
-      update_users_file
+      if ! parse_config_file || ! parse_users_file || ! build_config; then
+        message_box "Backup Restore Failed" "The backup was extracted, but its configuration could not be loaded. Check the service logs."
+        continue
+      fi
+      if ! save_config_changes || ! save_users_changes; then
+        message_box "Backup Restore Failed" "The backup was extracted, but its configuration could not be applied. Check the service logs."
+        break
+      fi
       message_box "Backup Restore Successful" "Backup has been restored successfully."
       args[restart]=true
       break
@@ -4231,24 +4707,36 @@ function restore_backup_menu {
 }
 
 function restart_docker_compose {
-  ${docker_cmd} --project-directory "${config_path}" -p ${compose_project} down --remove-orphans --timeout 2 || true
-  ${docker_cmd} --project-directory "${config_path}" -p ${compose_project} up --build -d --remove-orphans
+  # Do not tear the running stack down first: compose replaces the changed
+  # containers in place, so a failed build or start leaves the old ones alone.
+  if ! ${docker_cmd} --project-directory "${config_path}" -p ${compose_project} up --build -d --remove-orphans; then
+    echo "Failed to start the VRbox containers." >&2
+    return 1
+  fi
+  return 0
 }
 
 function restart_tgbot_compose {
-  ${docker_cmd} --project-directory "${config_path}/tgbot" -p ${tgbot_project} down --remove-orphans --timeout 2 || true
-  ${docker_cmd} --project-directory "${config_path}/tgbot" -p ${tgbot_project} up --build -d --remove-orphans
+  if ! ${docker_cmd} --project-directory "${config_path}/tgbot" -p ${tgbot_project} up --build -d --remove-orphans; then
+    echo "Failed to start the Telegram bot container." >&2
+    return 1
+  fi
   tgbot_dockerfile_changed=false
+  return 0
 }
 
 function restart_container {
   if [[ -z "$(${docker_cmd} ls | grep "${path[compose]}" | grep running || true)" ]]; then
     restart_docker_compose
-    return
+    return $?
   fi
   if ${docker_cmd} --project-directory ${config_path} -p ${compose_project} ps --services "$1" | grep "$1"; then
-    ${docker_cmd} --project-directory ${config_path} -p ${compose_project} restart --timeout 2 "$1"
+    if ! ${docker_cmd} --project-directory ${config_path} -p ${compose_project} restart --timeout 2 "$1"; then
+      echo "Failed to restart ${1}." >&2
+      return 1
+    fi
   fi
+  return 0
 }
 
 function warp_api {
@@ -4363,7 +4851,7 @@ function warp_create_account {
     echo "WARP account creation returned no interface address!"
     return 1
   fi
-  update_config_file
+  return 0
 }
 
 function warp_add_license {
@@ -4380,7 +4868,7 @@ function warp_add_license {
     return 1
   fi
   config[warp_license]=${license}
-  update_config_file
+  return 0
 }
 
 function warp_delete_account {
@@ -4393,7 +4881,7 @@ function warp_delete_account {
   config[warp_client_id]=""
   config[warp_interface_ipv4]=""
   config[warp_interface_ipv6]=""
-  update_config_file
+  return 0
 }
 
 # Decode the first three bytes of the WARP client id into a JSON array.
@@ -4432,13 +4920,20 @@ function port_in_use {
 }
 
 function check_reload {
+  local key
+  local digest
   local -A restart
+  local -A new_md5
   RELOAD_PENDING=0
-  generate_config
+  if ! generate_config; then
+    echo "Failed to generate the service configuration." >&2
+    return 1
+  fi
   for key in "${!path[@]}"; do
-    if [[ "${md5["$key"]}" != $(get_md5 "${path[$key]}") ]]; then
+    digest=$(get_md5 "${path[$key]}")
+    if [[ "${md5["$key"]}" != "${digest}" ]]; then
       restart["${service["$key"]}"]='true'
-      md5["$key"]=$(get_md5 "${path[$key]}")
+      new_md5["$key"]="${digest}"
     fi
   done
   # In the passthrough modes nginx is the process that reads the website
@@ -4449,21 +4944,33 @@ function check_reload {
       restart[nginx]='true'
     fi
   fi
-  if [[ "${restart[tgbot]}" == 'true' && "${config[tgbot]}" == 'ON' ]]; then
-    restart_tgbot_compose
-  fi
   if [[ "${config[tgbot]}" == 'OFF' ]]; then
     ${docker_cmd} --project-directory ${config_path}/tgbot -p ${tgbot_project} down --remove-orphans --timeout 2 >/dev/null 2>&1 || true
   fi
+  # Restart the main stack before the bot, and stop on the first failure so it
+  # is reported instead of being hidden by the menu's `set +e`.
   if [[ "${restart[compose]}" == 'true' ]]; then
-    restart_docker_compose
-    return
-  fi
-  for key in "${!restart[@]}"; do
-    if [[ $key != 'none' && $key != 'tgbot' ]]; then
-      restart_container "${key}"
+    if ! restart_docker_compose; then
+      return 1
     fi
+  else
+    for key in "${!restart[@]}"; do
+      if [[ $key != 'none' && $key != 'tgbot' ]]; then
+        if ! restart_container "${key}"; then
+          return 1
+        fi
+      fi
+    done
+  fi
+  if [[ "${restart[tgbot]}" == 'true' && "${config[tgbot]}" == 'ON' ]]; then
+    if ! restart_tgbot_compose; then
+      return 1
+    fi
+  fi
+  for key in "${!new_md5[@]}"; do
+    md5["$key"]="${new_md5[$key]}"
   done
+  return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -4784,7 +5291,11 @@ function tune_kernel {
   # nf_conntrack_max below is meaningless until the module is there, and on a
   # minimal system that is what used to make one key fail silently.
   modprobe nf_conntrack >/dev/null 2>&1 || true
-  cat >"${sysctl_file}" <<EOF
+  if ! mkdir -p "$(dirname "${sysctl_file}")"; then
+    echo "Failed to create the directory for ${sysctl_file}." >&2
+    return 1
+  fi
+  atomic_write "${sysctl_file}" <<EOF || return 1
 fs.file-max = 200000
 net.core.rmem_max = 67108864
 net.core.wmem_max = 67108864
@@ -4857,20 +5368,49 @@ function configure_docker {
   if [[ ! -d "${docker_config%/*}" ]]; then
     mkdir -p "${docker_config%/*}" 2>/dev/null || return 0
   fi
-  temp_file=$(mktemp)
+  temp_file=$(mktemp "${docker_config}.XXXXXX") || {
+    echo "Failed to create a temporary Docker configuration file." >&2
+    return 1
+  }
+  register_temp_path "${temp_file}"
   if [[ ! -f "${docker_config}" ]] || [[ ! -s "${docker_config}" ]]; then
-    echo '{"experimental": true, "ip6tables": true}' | jq . > "${docker_config}"
+    if ! printf '%s\n' '{"experimental": true, "ip6tables": true}' | jq . > "${temp_file}"; then
+      rm -f "${temp_file}"
+      echo "Failed to write ${docker_config}." >&2
+      return 1
+    fi
+    if ! chmod 644 "${temp_file}" || ! mv -f "${temp_file}" "${docker_config}"; then
+      rm -f "${temp_file}"
+      echo "Failed to replace ${docker_config}." >&2
+      return 1
+    fi
     config_modified=true
   else
     if ! jq . "${docker_config}" &> /dev/null; then
-      echo '{"experimental": true, "ip6tables": true}' | jq . > "${docker_config}"
+      if ! printf '%s\n' '{"experimental": true, "ip6tables": true}' | jq . > "${temp_file}"; then
+        rm -f "${temp_file}"
+        echo "Failed to write ${docker_config}." >&2
+        return 1
+      fi
+      if ! chmod 644 "${temp_file}" || ! mv -f "${temp_file}" "${docker_config}"; then
+        rm -f "${temp_file}"
+        echo "Failed to replace ${docker_config}." >&2
+        return 1
+      fi
       config_modified=true
     else
-      if jq 'if .experimental != true or .ip6tables != true then .experimental = true | .ip6tables = true else . end' "${docker_config}" | jq . > "${temp_file}"; then
-        if ! cmp --silent "${docker_config}" "${temp_file}"; then
-          mv "${temp_file}" "${docker_config}"
-          config_modified=true
+      if ! jq 'if .experimental != true or .ip6tables != true then .experimental = true | .ip6tables = true else . end' "${docker_config}" | jq . > "${temp_file}"; then
+        rm -f "${temp_file}"
+        echo "Failed to update ${docker_config}." >&2
+        return 1
+      fi
+      if ! cmp --silent "${docker_config}" "${temp_file}"; then
+        if ! chmod 644 "${temp_file}" || ! mv -f "${temp_file}" "${docker_config}"; then
+          rm -f "${temp_file}"
+          echo "Failed to replace ${docker_config}." >&2
+          return 1
         fi
+        config_modified=true
       fi
     fi
   fi
@@ -4880,6 +5420,7 @@ function configure_docker {
   if [[ "${config_modified}" = true ]] || ! systemctl is-active --quiet docker 2>/dev/null; then
     systemctl restart docker 2>/dev/null || true
   fi
+  return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -5051,9 +5592,24 @@ function open_firewall {
     tcp_ports+=("${config[ss_port]}")
     udp_ports+=("${config[ss_port]}")
   fi
+  local failed=false
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi '^Status: active'; then
-    for port in "${tcp_ports[@]}"; do ufw allow "${port}/tcp" >/dev/null 2>&1 || true; done
-    for port in "${udp_ports[@]}"; do ufw allow "${port}/udp" >/dev/null 2>&1 || true; done
+    for port in "${tcp_ports[@]}"; do
+      if ! ufw allow "${port}/tcp" >/dev/null 2>&1; then
+        echo "Failed to open ${port}/tcp in ufw." >&2
+        failed=true
+      fi
+    done
+    for port in "${udp_ports[@]}"; do
+      if ! ufw allow "${port}/udp" >/dev/null 2>&1; then
+        echo "Failed to open ${port}/udp in ufw." >&2
+        failed=true
+      fi
+    done
+    if [[ ${failed} == true ]]; then
+      echo "Warning: some ufw rules could not be added; check the firewall manually." >&2
+      return 1
+    fi
     echo "Opened in ufw: ${tcp_ports[*]}/tcp"
     if [[ ${#udp_ports[@]} -gt 0 ]]; then
       echo "Opened in ufw: ${udp_ports[*]}/udp"
@@ -5061,9 +5617,26 @@ function open_firewall {
     return 0
   fi
   if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld; then
-    for port in "${tcp_ports[@]}"; do firewall-cmd --permanent --add-port="${port}/tcp" >/dev/null 2>&1 || true; done
-    for port in "${udp_ports[@]}"; do firewall-cmd --permanent --add-port="${port}/udp" >/dev/null 2>&1 || true; done
-    firewall-cmd --reload >/dev/null 2>&1 || true
+    for port in "${tcp_ports[@]}"; do
+      if ! firewall-cmd --permanent --add-port="${port}/tcp" >/dev/null 2>&1; then
+        echo "Failed to open ${port}/tcp in firewalld." >&2
+        failed=true
+      fi
+    done
+    for port in "${udp_ports[@]}"; do
+      if ! firewall-cmd --permanent --add-port="${port}/udp" >/dev/null 2>&1; then
+        echo "Failed to open ${port}/udp in firewalld." >&2
+        failed=true
+      fi
+    done
+    if ! firewall-cmd --reload >/dev/null 2>&1; then
+      echo "Failed to reload firewalld." >&2
+      failed=true
+    fi
+    if [[ ${failed} == true ]]; then
+      echo "Warning: some firewalld rules could not be added; check the firewall manually." >&2
+      return 1
+    fi
     echo "Opened in firewalld: ${tcp_ports[*]}/tcp"
     if [[ ${#udp_ports[@]} -gt 0 ]]; then
       echo "Opened in firewalld: ${udp_ports[*]}/udp"
@@ -5211,34 +5784,57 @@ fi
 [[ -r ${config_path}/config ]] || first_install=true
 if [[ ${args[backup]} == true ]]; then
   if [[ -n ${args[backup_password]} ]]; then
-    backup_url=$(backup "${args[backup_password]}")
+    if ! backup_url=$(backup "${args[backup_password]}"); then
+      echo "Failed to create the backup." >&2
+      exit 1
+    fi
   else
-    backup_url=$(backup)
+    if ! backup_url=$(backup); then
+      echo "Failed to create the backup." >&2
+      exit 1
+    fi
   fi
-  if [[ $? -eq 0 ]]; then
-    echo "Backup created successfully. You can download the backup file from this address:"
-    echo "${backup_url}"
-    echo "The URL is valid for 3 days."
-    exit 0
-  fi
+  echo "Backup created successfully. You can download the backup file from this address:"
+  echo "${backup_url}"
+  echo "The URL is valid for 3 days."
+  exit 0
 fi
 if [[ -n ${args[restore]} ]]; then
   if [[ -n ${args[backup_password]} ]]; then
-    restore "${args[restore]}" "${args[backup_password]}"
+    if ! restore "${args[restore]}" "${args[backup_password]}"; then
+      echo "Failed to restore the backup." >&2
+      exit 1
+    fi
   else
-    restore "${args[restore]}"
+    if ! restore "${args[restore]}"; then
+      echo "Failed to restore the backup." >&2
+      exit 1
+    fi
   fi
-  if [[ $? -eq 0 ]]; then
-    args[restart]=true
-    echo "Backup has been restored successfully."
-  fi
+  args[restart]=true
+  echo "Backup has been restored successfully."
   echo "Press Enter to continue ..."
-  read
-  clear
+  read || true
+  clear 2>/dev/null || true
 fi
 generate_file_list
 if ! existing_install_prompt; then
   echo "Nothing was changed."
+  exit 0
+fi
+# Option 3 of the existing-install menu: print every user's links and stop
+# before any install or upgrade side effect runs.
+if [[ ${show_all_client_links} == true ]]; then
+  RELOAD_DEFERRED=1
+  if ! parse_config_file || ! parse_users_file || ! build_config; then
+    echo "Failed to read the installed configuration." >&2
+    exit 1
+  fi
+  ensure_ipv6
+  for user in "${!users[@]}"; do
+    echo "======== User: ${user} ========"
+    print_client_configuration "${user}"
+  done
   exit 0
 fi
 first_install_protocol_prompt
@@ -5248,25 +5844,60 @@ if [[ ${args[check_update]} == true ]]; then
   exit 0
 fi
 install_docker
-configure_docker
 upgrade
 # Config writes during bootstrap only mark the state dirty; the single
 # flush_reload below replaces the repeated regeneration + container restarts
 # that used to happen on every intermediate write.
 RELOAD_DEFERRED=1
-parse_config_file
-parse_users_file
-build_config
+if ! parse_config_file; then
+  if is_install_run; then
+    echo "Failed to read the configuration file." >&2
+    exit 1
+  fi
+  echo "Warning: failed to read ${path[config]}; continuing with the available settings." >&2
+fi
+if ! parse_users_file; then
+  if is_install_run; then
+    echo "Failed to read the users file." >&2
+    exit 1
+  fi
+  echo "Warning: failed to read ${path[users]}; continuing with the available users." >&2
+fi
+CONFIG_VALID=true
+if ! build_config; then
+  if is_install_run; then
+    exit 1
+  fi
+  CONFIG_VALID=false
+  echo "Warning: the configuration is invalid; skipping the configuration writes and the service reload. Fix it in the menu or rerun with corrected options." >&2
+fi
 # One IPv6 probe per run, kept outside the link printers so --show-user, --doctor
 # and the Telegram bot reuse the snapshot instead of hitting the network again.
 # It runs here, after build_config has resolved the server address, and before
 # any client link is printed later in this invocation.
 ensure_ipv6
-update_config_file
-update_users_file
+if [[ ${CONFIG_VALID} == true ]]; then
+  if ! configure_docker; then
+    echo "Failed to configure Docker." >&2
+    exit 1
+  fi
+  if ! update_config_file; then
+    echo "Failed to save ${path[config]}." >&2
+    exit 1
+  fi
+  if ! update_users_file; then
+    echo "Failed to save ${path[users]}." >&2
+    exit 1
+  fi
+fi
 RELOAD_DEFERRED=0
 tune_kernel
-flush_reload
+if [[ ${CONFIG_VALID} == true ]]; then
+  if ! flush_reload; then
+    echo "Failed to apply the generated configuration." >&2
+    exit 1
+  fi
+fi
 
 # --open-firewall and --doctor are one-shot diagnostics: they run after the
 # configuration is built so they can use the resolved ports and SNI.
@@ -5321,15 +5952,6 @@ if [[ -n ${args[show_config]} ]]; then
 fi
 if [[ -n ${args[add_user]} ]]; then
   username="${args[add_user]}"
-fi
-# Option 3 of the existing-install menu: print every user's links and stop
-# without touching anything else.
-if [[ ${show_all_client_links} == true ]]; then
-  for user in "${!users[@]}"; do
-    echo "======== User: ${user} ========"
-    print_client_configuration "${user}"
-  done
-  exit 0
 fi
 if [[ -n $username ]]; then
   if [[ -n ${args[format]} && ${args[format]} != 'uri' ]]; then

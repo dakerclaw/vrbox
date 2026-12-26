@@ -58,6 +58,41 @@ die()  { err "$*"; exit 1; }
 hr()    { printf '%s\n' "${C_DIM}────────────────────────────────────────────────────────────${C_RST}"; }
 title() { printf '\n%s%s%s\n' "$C_BLD" "$*" "$C_RST"; hr; }
 
+TMP_PATHS=()
+cleanup_tmp_paths() {
+  local p
+  for p in ${TMP_PATHS[@]+"${TMP_PATHS[@]}"}; do
+    [ -n "$p" ] && rm -rf -- "$p" 2>/dev/null
+  done
+  TMP_PATHS=()
+}
+trap cleanup_tmp_paths EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# 原子写文件：内容从 stdin 读入，先写同目录临时文件，成功后替换目标。
+atomic_write_file() { # <目标文件> <权限>
+  local target="$1" mode="$2" dir tmp
+  dir="$(dirname "$target")"
+  mkdir -p "$dir" || return 1
+  tmp="$(mktemp "${dir}/.tmp.XXXXXX")" || return 1
+  TMP_PATHS+=("$tmp")
+  if ! cat > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if ! chmod "$mode" "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if ! mv -f "$tmp" "$target"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  return 0
+}
+
 # ------------------------------ 基础工具 --------------------------------------
 has() { command -v "$1" >/dev/null 2>&1; }
 
@@ -186,8 +221,9 @@ install_binary() {
     fi
   fi
 
-  local tmpdir
+  local tmpdir stage bak="" installed
   tmpdir="$(mktemp -d)" || die "无法创建临时目录"
+  TMP_PATHS+=("$tmpdir")
 
   DOWNLOADED_BIN=""
   if ! download_release "$VERSION" "$tmpdir"; then
@@ -195,15 +231,35 @@ install_binary() {
     die "sing-box 下载失败，请检查网络，或用 --mirror 指定加速地址"
   fi
 
-  if ! install -m 0755 "$DOWNLOADED_BIN" "$BIN_PATH"; then
+  mkdir -p "$(dirname "$BIN_PATH")" || die "无法创建目录: $(dirname "$BIN_PATH")"
+  if [ -e "$BIN_PATH" ]; then
+    bak="${tmpdir}/sing-box.bak"
+    cp -a "$BIN_PATH" "$bak" || die "无法备份现有 sing-box 二进制"
+  fi
+  stage="$(mktemp "${BIN_PATH}.XXXXXX")" || die "无法创建临时二进制文件"
+  TMP_PATHS+=("$stage")
+  if ! install -m 0755 "$DOWNLOADED_BIN" "$stage"; then
+    rm -f "$stage"
     rm -rf "$tmpdir"
     die "安装二进制失败"
   fi
-  rm -rf "$tmpdir"
+  if ! mv -f "$stage" "$BIN_PATH"; then
+    rm -f "$stage"
+    rm -rf "$tmpdir"
+    die "安装二进制失败"
+  fi
 
-  local installed
   installed="$("$BIN_PATH" version 2>/dev/null | head -n1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')"
-  [ -n "$installed" ] || die "二进制无法执行，可能与当前系统不兼容"
+  if [ -z "$installed" ]; then
+    if [ -n "$bak" ] && [ -x "$bak" ]; then
+      cp -a "$bak" "$BIN_PATH" 2>/dev/null || warn "恢复旧版 sing-box 失败"
+    else
+      rm -f "$BIN_PATH"
+    fi
+    rm -rf "$tmpdir"
+    die "二进制无法执行，可能与当前系统不兼容"
+  fi
+  rm -rf "$tmpdir"
   ok "sing-box 已安装: v${installed} (${BIN_PATH})"
 }
 
@@ -524,9 +580,10 @@ EOF
 }
 
 write_config() {
-  local errf inbounds
-  mkdir -p "$CONF_DIR" "$DATA_DIR"
-  errf="$(mktemp)" || die "无法创建临时文件"
+  local errf tmp inbounds
+  mkdir -p "$CONF_DIR" "$DATA_DIR" || { err "无法创建配置目录: $CONF_DIR"; return 1; }
+  errf="$(mktemp)" || { err "无法创建临时文件"; return 1; }
+  TMP_PATHS+=("$errf")
   # Fallback target: the local website when asked for, otherwise the SNI site.
   if [ -n "$HANDSHAKE" ]; then
     HS_SERVER="${HANDSHAKE%:*}"
@@ -547,7 +604,9 @@ $(inbound_block 'vless-reality-ipv6' '::' "$IPV6_PORT")"
     inbounds="$(inbound_block 'vless-reality' "$LISTEN_ADDR" "$PORT")"
   fi
 
-  cat > "$CONF_FILE" <<EOF
+  tmp="$(mktemp "${CONF_DIR}/.config.XXXXXX")" || { rm -f "$errf"; err "无法创建临时配置"; return 1; }
+  TMP_PATHS+=("$tmp")
+  if ! cat > "$tmp" <<EOF
 {
   "log": {
     "level": "warn",
@@ -564,21 +623,36 @@ ${inbounds}
   ]
 }
 EOF
+  then
+    rm -f "$errf" "$tmp"
+    err "写入临时配置失败"
+    return 1
+  fi
 
-  chmod 600 "$CONF_FILE"
+  if ! chmod 600 "$tmp"; then
+    rm -f "$errf" "$tmp"
+    err "设置配置文件权限失败"
+    return 1
+  fi
 
-  if ! "$BIN_PATH" check -c "$CONF_FILE" 2>"$errf"; then
+  if ! "$BIN_PATH" check -c "$tmp" 2>"$errf"; then
     err "配置校验失败:"
     cat "$errf" >&2
-    rm -f "$errf"
+    rm -f "$errf" "$tmp"
     return 1
   fi
   rm -f "$errf"
+  if ! mv -f "$tmp" "$CONF_FILE"; then
+    rm -f "$tmp"
+    err "替换配置文件失败: $CONF_FILE"
+    return 1
+  fi
   ok "配置校验通过: ${CONF_FILE}"
+  return 0
 }
 
 save_state() {
-  cat > "$STATE_FILE" <<EOF
+  if ! atomic_write_file "$STATE_FILE" 600 <<EOF
 VERSION=${VERSION}
 SNI=${SNI}
 PORT=${PORT}
@@ -592,12 +666,16 @@ PUBLIC_KEY=${PUBLIC_KEY}
 LISTEN=${LISTEN_ADDR}
 INSTALLED_AT=$(date '+%Y-%m-%d %H:%M:%S')
 EOF
-  chmod 600 "$STATE_FILE"
+  then
+    err "写入状态文件失败: $STATE_FILE"
+    return 1
+  fi
+  return 0
 }
 
 # ------------------------------ 服务管理 --------------------------------------
 install_service() {
-  cat > "$UNIT_FILE" <<EOF
+  if ! atomic_write_file "$UNIT_FILE" 644 <<EOF
 [Unit]
 Description=sing-box service (VLESS + REALITY)
 Documentation=https://sing-box.sagernet.org
@@ -618,9 +696,16 @@ LimitNOFILE=infinity
 [Install]
 WantedBy=multi-user.target
 EOF
-  chmod 644 "$UNIT_FILE"
-  systemctl daemon-reload
+  then
+    err "写入 systemd 服务文件失败: $UNIT_FILE"
+    return 1
+  fi
+  if ! systemctl daemon-reload; then
+    err "systemctl daemon-reload 失败"
+    return 1
+  fi
   ok "systemd 服务已写入: ${UNIT_FILE}"
+  return 0
 }
 
 restart_service() {
@@ -630,7 +715,10 @@ restart_service() {
 
 start_and_verify() {
   info "启动服务 ..."
-  restart_service || die "服务启动失败"
+  if ! restart_service; then
+    err "服务启动失败"
+    return 1
+  fi
 
   local i
   for i in 1 2 3 4 5; do
@@ -653,14 +741,24 @@ start_and_verify() {
 open_firewall() {
   local p="$1"
   if has ufw && ufw status 2>/dev/null | grep -q "Status: active"; then
-    ufw allow "${p}/tcp" >/dev/null 2>&1 && ok "ufw 已放行 ${p}/tcp"
+    if ufw allow "${p}/tcp" >/dev/null 2>&1; then
+      ok "ufw 已放行 ${p}/tcp"
+    else
+      warn "ufw 放行 ${p}/tcp 失败，请手动检查防火墙规则"
+      return 1
+    fi
   elif has firewall-cmd && firewall-cmd --state >/dev/null 2>&1; then
-    firewall-cmd --permanent --add-port="${p}/tcp" >/dev/null 2>&1 \
-      && firewall-cmd --reload >/dev/null 2>&1 \
-      && ok "firewalld 已放行 ${p}/tcp"
+    if firewall-cmd --permanent --add-port="${p}/tcp" >/dev/null 2>&1 \
+      && firewall-cmd --reload >/dev/null 2>&1; then
+      ok "firewalld 已放行 ${p}/tcp"
+    else
+      warn "firewalld 放行 ${p}/tcp 失败，请手动检查防火墙规则"
+      return 1
+    fi
   else
     info "未检测到启用的 ufw / firewalld，如为云服务器请在安全组放行 ${p}/tcp"
   fi
+  return 0
 }
 
 # 仅当默认出口网卡仍是旧的 pfifo_fast 时才切换为 fq，避免覆盖用户已有调优
@@ -710,11 +808,24 @@ maybe_enable_bbr() {
     fq|fq_codel|cake) qdisc="$curq" ;;
   esac
 
-  mkdir -p /etc/sysctl.d /etc/modules-load.d
-  printf 'net.core.default_qdisc = %s\nnet.ipv4.tcp_congestion_control = bbr\n' "$qdisc" \
-    > /etc/sysctl.d/99-singbox-bbr.conf
+  mkdir -p /etc/sysctl.d /etc/modules-load.d || { warn "无法创建 sysctl 配置目录"; return 1; }
+  if ! atomic_write_file /etc/sysctl.d/99-singbox-bbr.conf 644 <<EOF
+net.core.default_qdisc = ${qdisc}
+net.ipv4.tcp_congestion_control = bbr
+EOF
+  then
+    warn "写入 BBR 配置失败，已跳过"
+    return 1
+  fi
   # 保证重启后模块仍会被加载
-  printf 'tcp_bbr\nsch_fq\n' > /etc/modules-load.d/sing-box-bbr.conf
+  if ! atomic_write_file /etc/modules-load.d/sing-box-bbr.conf 644 <<EOF
+tcp_bbr
+sch_fq
+EOF
+  then
+    warn "写入 BBR 模块加载配置失败，已跳过"
+    return 1
+  fi
   sysctl -q -p /etc/sysctl.d/99-singbox-bbr.conf 2>/dev/null \
     || sysctl --system >/dev/null 2>&1 || true
 
@@ -826,7 +937,11 @@ show_result() {
 
   # ---- 写入信息文件 ----
   if [ -w "$CONF_DIR" ]; then
-  {
+  local info_tmp
+  info_tmp="$(mktemp "${CONF_DIR}/.node-info.XXXXXX")" || { warn "无法创建临时信息文件，已跳过信息文件更新"; info_tmp=""; }
+  if [ -n "$info_tmp" ]; then
+  TMP_PATHS+=("$info_tmp")
+  if {
     echo "================ sing-box VLESS+REALITY 节点信息 ================"
     echo "生成时间   : $(date '+%Y-%m-%d %H:%M:%S')"
     echo "内核版本   : sing-box v${VERSION}"
@@ -869,8 +984,18 @@ EOF
       echo "# IPv6 节点请将 server 改为: ${ip6}"
     fi
     echo "================================================================"
-  } > "$INFO_FILE"
-  chmod 600 "$INFO_FILE"
+  } > "$info_tmp"; then
+    if chmod 600 "$info_tmp" && mv -f "$info_tmp" "$INFO_FILE"; then
+      :
+    else
+      rm -f "$info_tmp"
+      warn "写入 ${INFO_FILE} 失败，已跳过信息文件更新"
+    fi
+  else
+    rm -f "$info_tmp"
+    warn "写入 ${INFO_FILE} 失败，已跳过信息文件更新"
+  fi
+  fi
   else
     warn "无权限写入 ${INFO_FILE}，已跳过信息文件更新"
   fi
@@ -905,6 +1030,41 @@ show_info() {
 }
 
 # ------------------------------ 安装 / 卸载 -----------------------------------
+ROLLBACK_DIR=""
+ROLLBACK_HAD_CONFIG=0
+ROLLBACK_HAD_STATE=0
+ROLLBACK_HAD_UNIT=0
+ROLLBACK_WAS_ACTIVE=0
+
+rollback_install() {
+  err "安装失败，正在回滚到之前的配置 ..."
+  systemctl stop sing-box >/dev/null 2>&1 || true
+  if [ "$ROLLBACK_HAD_CONFIG" = "1" ]; then
+    if ! cp -a "$ROLLBACK_DIR/config.json" "$CONF_FILE" 2>/dev/null; then
+      warn "恢复旧配置失败: $CONF_FILE"
+    fi
+  else
+    rm -f "$CONF_FILE"
+  fi
+  if [ "$ROLLBACK_HAD_STATE" = "1" ]; then
+    cp -a "$ROLLBACK_DIR/state" "$STATE_FILE" 2>/dev/null || warn "恢复旧状态文件失败: $STATE_FILE"
+  else
+    rm -f "$STATE_FILE"
+  fi
+  if [ "$ROLLBACK_HAD_UNIT" = "1" ]; then
+    cp -a "$ROLLBACK_DIR/unit" "$UNIT_FILE" 2>/dev/null || warn "恢复旧服务文件失败: $UNIT_FILE"
+  else
+    rm -f "$UNIT_FILE"
+  fi
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [ "$ROLLBACK_HAD_CONFIG" = "1" ] && [ "$ROLLBACK_HAD_UNIT" = "1" ] && [ "$ROLLBACK_WAS_ACTIVE" = "1" ]; then
+    systemctl enable sing-box >/dev/null 2>&1 || true
+    if ! systemctl start sing-box >/dev/null 2>&1; then
+      warn "已恢复旧文件，但旧服务未能自动启动，请执行: systemctl start sing-box"
+    fi
+  fi
+}
+
 do_install() {
   require_root
   title "sing-box VLESS + REALITY + Vision 安装程序 (Debian)"
@@ -914,17 +1074,64 @@ do_install() {
   resolve_version
   install_binary
   collect_params
-  generate_keys || die "密钥生成失败"
-  write_config   || die "配置写入失败"
-  save_state
-  install_service
-  start_and_verify || die "服务启动失败，请检查日志"
-  open_firewall "$PORT"
-  [ -n "$IPV6_PORT" ] && open_firewall "$IPV6_PORT"
+
+  # 重装时复用已有密钥对，避免所有客户端配置失效
+  local old_priv old_pub rollback_dir
+  old_priv="$(state_get PRIVATE_KEY)"
+  old_pub="$(state_get PUBLIC_KEY)"
+  if [ -n "$old_priv" ] && [ -n "$old_pub" ]; then
+    PRIVATE_KEY="$old_priv"
+    PUBLIC_KEY="$old_pub"
+    info "复用现有 REALITY 密钥对"
+  else
+    generate_keys || die "密钥生成失败"
+  fi
+
+  ROLLBACK_HAD_CONFIG=0
+  ROLLBACK_HAD_STATE=0
+  ROLLBACK_HAD_UNIT=0
+  ROLLBACK_WAS_ACTIVE=0
+  systemctl is-active --quiet sing-box 2>/dev/null && ROLLBACK_WAS_ACTIVE=1
+  rollback_dir="$(mktemp -d)" || die "无法创建回滚暂存目录"
+  ROLLBACK_DIR="$rollback_dir"
+  TMP_PATHS+=("$rollback_dir")
+  if [ -f "$CONF_FILE" ]; then
+    cp -a "$CONF_FILE" "$rollback_dir/config.json" || die "无法备份现有配置"
+    ROLLBACK_HAD_CONFIG=1
+  fi
+  if [ -f "$STATE_FILE" ]; then
+    cp -a "$STATE_FILE" "$rollback_dir/state" || die "无法备份现有状态文件"
+    ROLLBACK_HAD_STATE=1
+  fi
+  if [ -f "$UNIT_FILE" ]; then
+    cp -a "$UNIT_FILE" "$rollback_dir/unit" || die "无法备份现有服务文件"
+    ROLLBACK_HAD_UNIT=1
+  fi
+
+  if ! write_config; then
+    rollback_install
+    die "配置写入失败"
+  fi
+  if ! save_state; then
+    rollback_install
+    die "状态写入失败"
+  fi
+  if ! install_service; then
+    rollback_install
+    die "服务安装失败"
+  fi
+  if ! start_and_verify; then
+    rollback_install
+    die "服务启动失败，请检查日志"
+  fi
+  open_firewall "$PORT" || warn "防火墙放行 ${PORT}/tcp 失败（不影响代理运行）"
+  if [ -n "$IPV6_PORT" ]; then
+    open_firewall "$IPV6_PORT" || warn "防火墙放行 ${IPV6_PORT}/tcp 失败（不影响代理运行）"
+  fi
   if [ "$ARG_NO_BBR" = "1" ]; then
     info "已按 --no-bbr 跳过 BBR 配置"
   else
-    maybe_enable_bbr
+    maybe_enable_bbr || warn "BBR 配置未完成（不影响代理运行）"
   fi
   show_result
 }
@@ -985,7 +1192,7 @@ MENU
       2) show_info; return ;;
       3) restart_service && ok "服务已重启" || err "重启失败"; return ;;
       4) do_uninstall; return ;;
-      5) require_root; maybe_enable_bbr; return ;;
+      5) require_root; maybe_enable_bbr || true; return ;;
       0|"") info "已退出"; return ;;
       *) warn "无效选项" ;;
     esac
@@ -1023,18 +1230,22 @@ sing-box VLESS + REALITY + Vision 安装脚本 (Debian / Ubuntu)
 USAGE
 }
 
+need_arg() {
+  [ $# -ge 2 ] && [ -n "$2" ] || die "选项 $1 缺少参数"
+}
+
 parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
-      --sni)           ARG_SNI="${2:-}"; shift 2 ;;
-      --handshake)     ARG_HANDSHAKE="${2:-}"; shift 2 ;;
-      --port)          ARG_PORT="${2:-}"; shift 2 ;;
-      --ipv6-port)     ARG_IPV6_PORT="${2:-}"; shift 2 ;;
-      --uuid)          ARG_UUID="${2:-}"; shift 2 ;;
-      --sid|--shortid) ARG_SID="${2:-}"; shift 2 ;;
-      --name)          ARG_NAME="${2:-}"; shift 2 ;;
-      --version)       ARG_VERSION="${2:-}"; shift 2 ;;
-      --mirror)        ARG_MIRROR="${2:-}"; shift 2 ;;
+      --sni)           need_arg "$@"; ARG_SNI="$2"; shift 2 ;;
+      --handshake)     need_arg "$@"; ARG_HANDSHAKE="$2"; shift 2 ;;
+      --port)          need_arg "$@"; ARG_PORT="$2"; shift 2 ;;
+      --ipv6-port)     need_arg "$@"; ARG_IPV6_PORT="$2"; shift 2 ;;
+      --uuid)          need_arg "$@"; ARG_UUID="$2"; shift 2 ;;
+      --sid|--shortid) need_arg "$@"; ARG_SID="$2"; shift 2 ;;
+      --name)          need_arg "$@"; ARG_NAME="$2"; shift 2 ;;
+      --version)       need_arg "$@"; ARG_VERSION="$2"; shift 2 ;;
+      --mirror)        need_arg "$@"; ARG_MIRROR="$2"; shift 2 ;;
       --no-bbr)        ARG_NO_BBR=1; shift ;;
       -y|--yes)        ASSUME_YES=1; INTERACTIVE=0; shift ;;
       --info)          MODE="info"; shift ;;
@@ -1056,13 +1267,21 @@ main() {
     uninstall) do_uninstall; exit 0 ;;
   esac
 
+  local have_install_args=0
+  if [ -n "$ARG_PORT$ARG_SNI$ARG_HANDSHAKE$ARG_IPV6_PORT$ARG_UUID$ARG_SID$ARG_NAME$ARG_VERSION$ARG_MIRROR" ]; then
+    have_install_args=1
+  fi
+  [ "$ARG_NO_BBR" = "1" ] && have_install_args=1
+
   if [ -x "$BIN_PATH" ] && [ -f "$STATE_FILE" ]; then
-    if [ "$ASSUME_YES" = "1" ] || [ -n "$ARG_PORT$ARG_SNI$ARG_UUID$ARG_SID" ]; then
+    if [ "$ASSUME_YES" = "1" ] || [ "$have_install_args" = "1" ]; then
       do_install
     elif [ "$INTERACTIVE" = "1" ]; then
       show_menu
     else
-      do_install
+      info "已检测到现有安装；未指定安装参数，保持现有配置不变，仅显示节点信息。"
+      show_info
+      exit 0
     fi
   else
     do_install
