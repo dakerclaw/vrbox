@@ -99,7 +99,7 @@ MENU="Select an option:"
 # floating tag, so two servers installed on different days run the same code.
 # How to re-check (all of these need no credentials):
 #   xray      https://api.github.com/repos/XTLS/Xray-core/releases/latest
-#             (26.11.9 is the current stable tag per GitHub latest release)
+#             (26.12.22 is the current stable tag per GitHub latest release)
 #   sing-box  https://api.github.com/repos/SagerNet/sing-box/releases/latest
 #   nginx     https://nginx.org/en/download.html          (the "Stable version"
 #             line; the odd-numbered minor branch is mainline)
@@ -112,11 +112,11 @@ MENU="Select an option:"
 #             because tgbot.py targets python-telegram-bot 22.x (asyncio). 13.x
 #             vendors a six-based urllib3 that cannot even be imported on
 #             Python 3.12+.
-image[xray]="ghcr.io/xtls/xray-core:26.11.9"
-image[sing-box]="ghcr.io/sagernet/sing-box:v1.14.9"
-image[nginx]="nginx:1.30.8"
-image[certbot]="certbot/certbot:v5.11.0"
-image[haproxy]="haproxy:3.4.9"
+image[xray]="ghcr.io/xtls/xray-core:26.12.22"
+image[sing-box]="ghcr.io/sagernet/sing-box:v1.14.11"
+image[nginx]="nginx:1.30.9"
+image[certbot]="certbot/certbot:v5.12.1"
+image[haproxy]="haproxy:3.5.1"
 image[python]="python:3.15.3-alpine"
 
 # Upstream project coordinates. The bot script and the update helper are pulled
@@ -1045,8 +1045,120 @@ function restore_defaults {
   done
 }
 
+# Resolves <host> to the addresses the host resolver returns, one per line
+# (sorted, unique). Empty when the name does not resolve or getent is missing.
+function resolve_host_addresses {
+  local host=$1
+  getent ahosts "${host}" 2>/dev/null | awk '{print $1}' | sort -u || true
+}
+
+# Normalises an IP address for comparison: lowercase, no scope suffix, and
+# IPv4-mapped IPv6 folded back to plain IPv4.
+function normalize_ip_address {
+  local address=${1,,}
+  address=${address%%\%*}
+  if [[ ${address} == ::ffff:* && ${address#::ffff:} =~ ^[0-9.]+$ ]]; then
+    address=${address#::ffff:}
+  fi
+  echo "${address}"
+}
+
+# Prints this host's own addresses, one per line: every address assigned to an
+# interface, plus the configured server address when it is a literal IPv4 (a
+# NAT host often does not carry its public address on an interface).
+function local_host_addresses {
+  local address
+  if command -v ip >/dev/null 2>&1; then
+    ip -o addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | while IFS= read -r address; do
+      if [[ -n ${address} ]]; then
+        normalize_ip_address "${address}"
+      fi
+    done || true
+  elif command -v hostname >/dev/null 2>&1; then
+    hostname -I 2>/dev/null | tr ' ' '\n' | while IFS= read -r address; do
+      if [[ -n ${address} ]]; then
+        normalize_ip_address "${address}"
+      fi
+    done || true
+  fi
+  if [[ ${config[server]} =~ ${regex[ip]} ]]; then
+    normalize_ip_address "${config[server]}"
+  fi
+}
+
+# Returns 0 and prints the reason when the REALITY / shadowtls fallback would
+# dial back into this server's proxy port. Unauthenticated probes would then be
+# relayed into the proxy again forever, which piles up self-connections and
+# file descriptors until the engine stops. Returns 1 when the target is safe:
+# the local nginx fallback ("self"), any other security/transport mode, a
+# fallback on a port that is not a proxy entry port, or a name that resolves to
+# a remote address.
+function camouflage_loop_problem {
+  local camouflage=${config[camouflage]}
+  local host
+  local port=443
+  local proxy_ports
+  local address local_address
+  local -a resolved=()
+  local -a local_addresses=()
+  if [[ ${config[security]} != 'reality' && ${config[transport]} != 'shadowtls' ]]; then
+    return 1
+  fi
+  if [[ ${camouflage} == 'self' ]]; then
+    return 1
+  fi
+  host=${camouflage%%:*}
+  if [[ ${camouflage} == *:* ]]; then
+    port=${camouflage##*:}
+  fi
+  host=${host#[}
+  host=${host%]}
+  proxy_ports=" ${config[port]} ${config[ipv6_port]:-} "
+  case "${host,,}" in
+    127.0.0.1|localhost|::1|::ffff:127.0.0.1)
+      # Inside the engine container the inbound listens on 443; every published
+      # host port forwards to that same listener, so a loopback fallback on
+      # either port reaches the proxy itself.
+      if [[ ${port} == 443 || ${proxy_ports} == *" ${port} "* ]]; then
+        echo "the camouflage site (${camouflage}) is a loopback address on the proxy listener"
+        return 0
+      fi
+      return 1
+      ;;
+  esac
+  # A fallback on any other port cannot reach the proxy listener, so there is
+  # no need to resolve it at all.
+  if [[ ${proxy_ports} != *" ${port} "* ]]; then
+    return 1
+  fi
+  while IFS= read -r address; do
+    if [[ -n ${address} ]]; then
+      resolved+=("${address}")
+    fi
+  done < <(resolve_host_addresses "${host}")
+  if [[ ${#resolved[@]} -eq 0 ]]; then
+    return 1
+  fi
+  while IFS= read -r address; do
+    if [[ -n ${address} ]]; then
+      local_addresses+=("${address}")
+    fi
+  done < <(local_host_addresses)
+  for address in "${resolved[@]}"; do
+    address=$(normalize_ip_address "${address}")
+    for local_address in "${local_addresses[@]}"; do
+      if [[ -n ${local_address} && ${address} == "${local_address}" ]]; then
+        echo "${host} resolves to this server's address ${local_address} on the proxy port ${port}"
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
 function build_config {
   local free_80=true
+  local camouflage_problem
   if [[ ${args[regenerate]} == true ]]; then
     if ! generate_keys; then
       echo "Failed to generate the Reality key pair."
@@ -1332,6 +1444,18 @@ function build_config {
     fi
   fi
 
+  # A fallback that dials this server on the proxy port relays every
+  # unauthenticated probe straight back into the proxy. That is the self-loop
+  # that fills the socket table with ESTABLISHED self-connections.
+  if [[ ${config[security]} == 'reality' || ${config[transport]} == 'shadowtls' ]]; then
+    if camouflage_problem=$(camouflage_loop_problem) && [[ -n ${camouflage_problem} ]]; then
+      echo "The camouflage site (${config[camouflage]}) loops back into the proxy: ${camouflage_problem}."
+      echo 'Unauthenticated probes would be relayed into the proxy again forever.'
+      echo 'Point it at a remote site, or use "--camouflage self" to fall back to the local website with a real certificate.'
+      return 1
+    fi
+  fi
+
   # letsencrypt issues the certificate for the server domain, so the SNI has to
   # be that very domain; any other value would only break the client's
   # certificate verification (there is no allow_insecure for a public cert).
@@ -1457,6 +1581,13 @@ function update_users_file {
 # it disappear under the menu's `set +e`.
 function save_config_changes {
   local old_reload_pending=${RELOAD_PENDING:-0}
+  local camouflage_problem
+  if camouflage_problem=$(camouflage_loop_problem) && [[ -n ${camouflage_problem} ]]; then
+    if declare -F message_box >/dev/null 2>&1; then
+      message_box "Invalid Configuration" "The camouflage site loops back into the proxy: ${camouflage_problem}. Pick a remote site, or \"self\" for the local website."
+    fi
+    return 1
+  fi
   if ! update_config_file; then
     RELOAD_PENDING=${old_reload_pending}
     if declare -F message_box >/dev/null 2>&1; then
@@ -1906,8 +2037,11 @@ function generate_tgbot_compose {
   if [[ ${config[harden_docker]} == 'ON' ]]; then
     bot_environment="      DOCKER_HOST: tcp://socket-proxy:2375"
     bot_volumes="    - ../:${config_path}"
+    # Upstream deprecated the v0.x.y image tags in v0.6.0 and now builds the
+    # haproxy-based 3.4 / lts / latest lines. 3.4 is the current stable line,
+    # pinned by its multi-arch index digest so rebuilds cannot change the image.
     proxy_service='  socket-proxy:
-    image: tecnativa/docker-socket-proxy:v0.5.0
+    image: tecnativa/docker-socket-proxy:3.4@sha256:4b1720d61e834edd1045a6ea10ed1695d86a61b9e84ea4a4fd07069298cc8fd2
     restart: always
     logging:
       driver: json-file
@@ -2255,7 +2389,7 @@ function generate_tgbot_dockerfile {
 FROM ${image[python]}
 WORKDIR ${config_path}/tgbot
 RUN apk add --no-cache docker-cli-compose curl bash libqrencode-tools sudo openssl jq zip unzip
-RUN pip install --no-cache-dir python-telegram-bot==22.8 "qrcode[pil]==8.2"
+RUN pip install --no-cache-dir python-telegram-bot==22.8 "qrcode[pil]==8.3.1"
 CMD [ "python", "./tgbot.py" ]
 EOF
   # A new base image (or package line) only lands after a rebuild. Without
@@ -4226,6 +4360,8 @@ function config_quic_menu {
 
 function config_camouflage_menu {
   local camouflage
+  local old_camouflage="${config[camouflage]}"
+  local old_domain="${config[domain]}"
   while true; do
     camouflage=$(ui_input "Camouflage Site" "Remote site that unauthenticated probes are relayed to (reality / shadowtls).\nIt must be a real site whose certificate matches the SNI, so the SNI follows it unless it is set separately.\nOptional \":port\" suffix, port 443 by default.\n\nDefault: ${defaults[camouflage]}" \
       "${config[camouflage]}")
@@ -4254,6 +4390,8 @@ function config_camouflage_menu {
       fi
     fi
     if ! save_config_changes; then
+      config[camouflage]="${old_camouflage}"
+      config[domain]="${old_domain}"
       return 1
     fi
     break
@@ -4262,6 +4400,8 @@ function config_camouflage_menu {
 
 function config_sni_domain_menu {
   local sni_domain
+  local old_domain="${config[domain]}"
+  local old_camouflage="${config[camouflage]}"
   while true; do
     sni_domain=$(ui_input "SNI Domain" "Enter the SNI domain clients use:" "${config[domain]}")
     if [[ $? -ne 0 ]]; then
@@ -4284,6 +4424,8 @@ function config_sni_domain_menu {
       config[camouflage]="${sni_domain%%:*}"
     fi
     if ! save_config_changes; then
+      config[domain]="${old_domain}"
+      config[camouflage]="${old_camouflage}"
       return 1
     fi
     break
@@ -5655,7 +5797,7 @@ function open_firewall {
 # A read-only health check of the local stack. It never changes anything.
 function doctor {
   local -i problems=0
-  local check running
+  local check running camouflage_problem resolved
   echo 'vrbox doctor'
   echo '=============='
   if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
@@ -5744,6 +5886,25 @@ function doctor {
       echo "info  ${config[server]} resolves to ${check}"
     else
       echo "warn  ${config[server]} does not resolve"
+    fi
+  fi
+  if [[ ${config[security]} == 'reality' || ${config[transport]} == 'shadowtls' ]]; then
+    if [[ ${config[camouflage]} == 'self' ]]; then
+      echo 'ok    camouflage falls back to the local website certificate'
+    else
+      resolved=$(resolve_host_addresses "${config[camouflage]%%:*}")
+      if [[ -n ${resolved} ]]; then
+        resolved="${resolved//$'\n'/ }"
+        echo "info  camouflage ${config[camouflage]%%:*} resolves to ${resolved}"
+      else
+        echo "warn  camouflage ${config[camouflage]%%:*} does not resolve"
+      fi
+      if camouflage_problem=$(camouflage_loop_problem) && [[ -n ${camouflage_problem} ]]; then
+        echo "FAIL  camouflage loops back into the proxy: ${camouflage_problem}"
+        problems=$((problems + 1))
+      else
+        echo 'ok    camouflage does not point at the proxy port on this server'
+      fi
     fi
   fi
   echo

@@ -275,6 +275,15 @@ Notes:
   probe sends the SNI and compares the certificate it gets back against it. Set
   `--domain` as well only if you deliberately want them to differ, and expect a
   warning if you do: a mismatch is visible to an active probe.
+* A camouflage target must not resolve back to this server on a proxy entry
+  port (or to a loopback address on the listener): unauthenticated probes would
+  be relayed into the proxy again forever. `vrbox.sh` refuses such a
+  configuration, refuses a menu save that would create it (restoring the edited
+  camouflage/SNI), and `--doctor` reports it as a hard failure. Point the fallback at a remote site, or use
+  `--camouflage self` to fall back to your own domain's real certificate.
+  Behind a CDN this check is safe: only addresses assigned to this host (and a
+  literal `--server` IP) count as local, not the public addresses a server
+  domain resolves to.
 * REALITY's documented minimum for a target site is **TLS 1.3 + H2**, so qualify
   a candidate before relying on it — `openssl s_client -connect <host>:443
   -servername <host> -tls1_3 -alpn h2 </dev/null | grep ALPN` has to answer
@@ -351,18 +360,22 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.s
 
 | Component | Image | Registry |
 | --- | --- | --- |
-| xray engine | `ghcr.io/xtls/xray-core:26.11.9` | GHCR, published by XTLS |
-| sing-box engine | `ghcr.io/sagernet/sing-box:v1.14.9` | GHCR, published by SagerNet |
-| nginx | `nginx:1.30.8` | Docker Hub official library |
-| haproxy | `haproxy:3.4.9` | Docker Hub official library |
-| certbot | `certbot/certbot:v5.11.0` | Docker Hub, official certbot image |
+| xray engine | `ghcr.io/xtls/xray-core:26.12.22` | GHCR, published by XTLS |
+| sing-box engine | `ghcr.io/sagernet/sing-box:v1.14.11` | GHCR, published by SagerNet |
+| nginx | `nginx:1.30.9` | Docker Hub official library |
+| haproxy | `haproxy:3.5.1` | Docker Hub official library |
+| certbot | `certbot/certbot:v5.12.1` | Docker Hub, official certbot image |
 | Telegram bot base | `python:3.15.3-alpine` | Docker Hub official library |
+| Hardened Docker socket proxy (optional) | `tecnativa/docker-socket-proxy:3.4@sha256:4b1720d61e834edd1045a6ea10ed1695d86a61b9e84ea4a4fd07069298cc8fd2` | Docker Hub |
 
 Every image is pinned to the newest **stable** release of its project, never to a
 floating tag such as `latest`, so two servers installed months apart run exactly
-the same code. For xray, everything from v26.4 on is flagged pre-release
-upstream, so the last official release is pinned instead. When bumping an image,
-change `image[]` at the top of `vrbox.sh` and this table together.
+the same code. The optional hardened Docker socket proxy (`--harden-docker
+true`) uses `tecnativa/docker-socket-proxy` from its current `3.4` line, pinned
+by its multi-arch index digest: upstream deprecated the old `v0.x.y` tags in
+v0.6.0 and now rebuilds `3.4` / `lts` / `latest` from new base images. When
+bumping an image, change `image[]` at the top of `vrbox.sh` and this table
+together.
 
 The engine container always runs with an explicit `command`
 (`run -c /etc/<core>/config.json`), so the deployment does not depend on an
@@ -638,6 +651,8 @@ and the short id stay the same and existing client links keep working.
 
 | Date | Change |
 | --- | --- |
+| 2026-12-28 | Every image moved to its newest stable release: xray `26.12.22`, sing-box `v1.14.11`, nginx `1.30.9`, haproxy `3.5.1` (the newest image published on Docker Hub; upstream 3.5.2 has no library image yet), certbot `v5.12.1`, and `qrcode[pil]==8.3.1` in the bot image (python `3.15.3-alpine` and python-telegram-bot `22.8` were already the newest). The opt-in hardened Docker socket proxy moved off the now-deprecated version tag to `tecnativa/docker-socket-proxy:3.4` pinned by its multi-arch index digest. All configuration formats and client links are unchanged. |
+| 2026-12-28 | `vrbox.sh` now refuses a `reality` / `shadowtls` camouflage target that resolves to this server on a proxy entry port (or to a loopback address on the listener), the same self-loop guard `vrboxlite.sh` already had: `build_config` rejects it, menu saves are refused with camouflage/SNI edits rolling back, and `--doctor` reports it and points at `--camouflage self`. `vrboxlite.sh`'s fallback sing-box version is `v1.14.11`. |
 | 2026-12-12 | Added `--ipv6-port`: a separate host port for the IPv6 listener while IPv4 keeps `--port` (the container port stays 443). For NAT hosts whose IPv4 is forwarded from another port. The interactive first install asks for it only when IPv6 was detected, and the IPv6 client links, `--doctor`, `--open-firewall` and the server summary follow it. |
 | 2026-12-12 | Added `vrboxlite.sh`, a Docker-free sing-box installer (VLESS + Vision + REALITY under systemd, with `--info`, `--uninstall` and unattended flags). |
 | 2026-12-12 | Removed the compatibility code for old installations: the installer no longer migrates `/opt/reality` or `/opt/reality-ezpz`, rewrites old config keys or moves a stored `port=8443` to `443`. It targets fresh installs on the current layout; `--uninstall` removes only `/opt/vrbox`. |

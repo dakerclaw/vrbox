@@ -27,7 +27,7 @@ INFO_FILE="${CONF_DIR}/node-info.txt"
 DATA_DIR="/var/lib/sing-box"
 UNIT_FILE="/etc/systemd/system/sing-box.service"
 
-FALLBACK_VERSION="1.14.9"        # GitHub API 不可用时的兜底版本
+FALLBACK_VERSION="1.14.11"       # GitHub API 不可用时的兜底版本
 DEFAULT_SNI="www.microsoft.com"  # 默认伪装目标(需支持 TLS1.3 + H2)
 DEFAULT_PORT="443"
 HANDSHAKE_PORT="443"
@@ -1215,7 +1215,7 @@ sing-box VLESS + REALITY + Vision 安装脚本 (Debian / Ubuntu)
   --uuid <UUID>       用户 UUID (默认自动生成)
   --sid <HEX>         Short ID，1-16 位十六进制 (默认自动生成)
   --name <名称>       节点备注名称 (默认 VLESS-Reality)
-  --version <版本>    指定 sing-box 版本，如 1.14.9 (默认最新稳定版)
+  --version <版本>    指定 sing-box 版本，如 1.14.11 (默认最新稳定版)
   --mirror <地址>     GitHub 加速前缀，如 https://ghfast.top
   --no-bbr            不自动启用 BBR 拥塞控制
   -y, --yes           全自动模式，不进行交互提问
