@@ -284,6 +284,14 @@ Notes:
   Behind a CDN this check is safe: only addresses assigned to this host (and a
   literal `--server` IP) count as local, not the public addresses a server
   domain resolves to.
+* Using the proxy to SSH into the same server on TCP 22 keeps working: both
+  engine configs route TCP 22 to this host's own addresses (its global
+  interface addresses, a literal `--server` IP and the detected IPv6 address)
+  straight to the direct `internet` outbound, before the private/loopback
+  reject rules and even while WARP carries everything else. Other ports to
+  local or private addresses stay blocked. `--doctor` lists the addresses
+  covered; loopback and link-local addresses are never used because the engine
+  runs in its own container network namespace.
 * REALITY's documented minimum for a target site is **TLS 1.3 + H2**, so qualify
   a candidate before relying on it — `openssl s_client -connect <host>:443
   -servername <host> -tls1_3 -alpn h2 </dev/null | grep ALPN` has to answer
@@ -651,6 +659,7 @@ and the short id stay the same and existing client links keep working.
 
 | Date | Change |
 | --- | --- |
+| 2026-12-29 | SSH to the same server on TCP 22 through the proxy is explicitly allowed again: `vrbox.sh` emits a `self-ssh` route before the private/loopback reject rules in both the sing-box and xray configs, matching this host's global interface addresses, a literal `--server` IP and the detected IPv6 address, and sending them directly to the `internet` outbound (also when WARP is on). All other local and private destinations remain blocked, and the looping-camouflage guard is unchanged (a fallback on port 22 is not a loop). `--doctor` reports the covered addresses. |
 | 2026-12-28 | Every image moved to its newest stable release: xray `26.12.22`, sing-box `v1.14.11`, nginx `1.30.9`, haproxy `3.5.1` (the newest image published on Docker Hub; upstream 3.5.2 has no library image yet), certbot `v5.12.1`, and `qrcode[pil]==8.3.1` in the bot image (python `3.15.3-alpine` and python-telegram-bot `22.8` were already the newest). The opt-in hardened Docker socket proxy moved off the now-deprecated version tag to `tecnativa/docker-socket-proxy:3.4` pinned by its multi-arch index digest. All configuration formats and client links are unchanged. |
 | 2026-12-28 | `vrbox.sh` now refuses a `reality` / `shadowtls` camouflage target that resolves to this server on a proxy entry port (or to a loopback address on the listener), the same self-loop guard `vrboxlite.sh` already had: `build_config` rejects it, menu saves are refused with camouflage/SNI edits rolling back, and `--doctor` reports it and points at `--camouflage self`. `vrboxlite.sh`'s fallback sing-box version is `v1.14.11`. |
 | 2026-12-12 | Added `--ipv6-port`: a separate host port for the IPv6 listener while IPv4 keeps `--port` (the container port stays 443). For NAT hosts whose IPv4 is forwarded from another port. The interactive first install asks for it only when IPv6 was detected, and the IPv6 client links, `--doctor`, `--open-firewall` and the server summary follow it. |

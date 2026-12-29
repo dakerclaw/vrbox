@@ -1086,6 +1086,36 @@ function local_host_addresses {
   fi
 }
 
+# Prints the addresses this server answers on (one per line, normalised and
+# unique) for the rule that keeps SSH reachable through the proxy. Loopback,
+# link-local and unspecified addresses are skipped: the engine runs in its own
+# network namespace, where dialing those would reach the container, not the
+# host's sshd.
+function self_ssh_addresses {
+  local address
+  {
+    if command -v ip >/dev/null 2>&1; then
+      ip -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1
+    elif command -v hostname >/dev/null 2>&1; then
+      hostname -I 2>/dev/null | tr ' ' '\n'
+    fi
+    if [[ ${config[server]} =~ ${regex[ip]} ]]; then
+      printf '%s\n' "${config[server]}"
+    elif [[ ${config[server]} == *:* && ${config[server]} =~ ^[0-9a-fA-F:]+$ ]]; then
+      printf '%s\n' "${config[server]}"
+    fi
+    if [[ -n ${ipv6_address:-} ]]; then
+      printf '%s\n' "${ipv6_address}"
+    fi
+  } | while IFS= read -r address; do
+    address=$(normalize_ip_address "${address}")
+    case "${address}" in
+      ''|0.0.0.0|127.*|::|::1|fe80:*|::ffff:*) continue ;;
+    esac
+    printf '%s\n' "${address}"
+  done | awk 'NF && !seen[$0]++'
+}
+
 # Returns 0 and prints the reason when the REALITY / shadowtls fallback would
 # dial back into this server's proxy port. Unauthenticated probes would then be
 # relayed into the proxy again forever, which piles up self-connections and
@@ -2605,6 +2635,17 @@ function generate_engine_config {
         "alpn": ["h3"]'
   fi
   local temp_file
+  # Addresses of this server that may be reached over TCP 22 through the
+  # proxy. The anti-loop rules reject private/loopback destinations, so the
+  # SSH allowance is emitted before them to keep SSH to the same VPS usable
+  # while every other local destination stays blocked.
+  local self_ssh_ips_json=''
+  local self_ssh_ip
+  while IFS= read -r self_ssh_ip; do
+    if [[ -n ${self_ssh_ip} ]]; then
+      self_ssh_ips_json="${self_ssh_ips_json:+${self_ssh_ips_json},}\"${self_ssh_ip}\""
+    fi
+  done < <(self_ssh_addresses)
   if [[ ${config[transport]} == 'tuic' ]]; then
     type='tuic'
   elif [[ ${config[transport]} == 'hysteria2' ]]; then
@@ -2867,6 +2908,15 @@ function generate_engine_config {
         "timeout": "300ms"
       },'
     fi )
+    $(if [[ -n ${self_ssh_ips_json} ]]; then
+    echo '{
+        "network": "tcp",
+        "port": [22],
+        "ip_cidr": ['"${self_ssh_ips_json}"'],
+        "action": "route",
+        "outbound": "internet"
+      },'
+    fi )
       {
         "rule_set": [
           "block",
@@ -3000,6 +3050,16 @@ EOF
   "routing": {
     "domainStrategy": "IPIfNonMatch",
     "rules": [
+      $(if [[ -n ${self_ssh_ips_json} ]]; then
+      echo '{
+        "type": "field",
+        "ruleTag": "self-ssh",
+        "network": "tcp",
+        "port": "22",
+        "ip": ['"${self_ssh_ips_json}"'],
+        "outboundTag": "internet"
+      },'
+      fi )
       {
         "type": "field",
         "ip": [
@@ -5906,6 +5966,13 @@ function doctor {
         echo 'ok    camouflage does not point at the proxy port on this server'
       fi
     fi
+  fi
+  check=$(self_ssh_addresses | tr '\n' ' ')
+  check=${check% }
+  if [[ -n ${check} ]]; then
+    echo "info  SSH to this server on tcp/22 through the proxy is allowed directly (${check})"
+  else
+    echo 'info  no local address detected; the SSH-to-self allow rule was omitted'
   fi
   echo
   echo "Ports to allow in the provider firewall / security group:"
