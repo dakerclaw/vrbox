@@ -374,7 +374,6 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.s
 | haproxy | `haproxy:3.5.1` | Docker Hub official library |
 | certbot | `certbot/certbot:v5.12.1` | Docker Hub, official certbot image |
 | Telegram bot base | `python:3.15.3-alpine` | Docker Hub official library |
-| Hardened Docker socket proxy (optional) | `tecnativa/docker-socket-proxy:3.4@sha256:4b1720d61e834edd1045a6ea10ed1695d86a61b9e84ea4a4fd07069298cc8fd2` | Docker Hub |
 
 Every image is pinned to the newest **stable** release of its project, never to a
 floating tag such as `latest`, so two servers installed months apart run exactly
