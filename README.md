@@ -368,10 +368,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/dakerclaw/vrbox/main/vrbox.s
 
 | Component | Image | Registry |
 | --- | --- | --- |
-| xray engine | `ghcr.io/xtls/xray-core:26.12.22` | GHCR, published by XTLS |
-| sing-box engine | `ghcr.io/sagernet/sing-box:v1.14.11` | GHCR, published by SagerNet |
+| xray engine | `ghcr.io/xtls/xray-core:26.12.31` | GHCR, published by XTLS |
+| sing-box engine | `ghcr.io/sagernet/sing-box:v1.14.13` | GHCR, published by SagerNet |
 | nginx | `nginx:1.30.9` | Docker Hub official library |
-| haproxy | `haproxy:3.5.1` | Docker Hub official library |
+| haproxy | `haproxy:3.5.2` | Docker Hub official library |
 | certbot | `certbot/certbot:v5.12.1` | Docker Hub, official certbot image |
 | Telegram bot base | `python:3.15.3-alpine` | Docker Hub official library |
 
@@ -658,6 +658,7 @@ and the short id stay the same and existing client links keep working.
 
 | Date | Change |
 | --- | --- |
+| 2027-01-01 | Every pinned image re-checked against upstream stable releases: xray moved to `26.12.31`, sing-box to `v1.14.13` (1.15 is still a beta) and haproxy to `3.5.2` (its library image is now published). nginx `1.30.9` (nginx.org stable; 1.31 is mainline), certbot `v5.12.1`, python `3.15.3-alpine` (3.16 is still alpha), `python-telegram-bot==22.8`, `qrcode[pil]==8.3.1` and the optional `tecnativa/docker-socket-proxy:3.4` digest were already the newest stable releases. Pin-only change: configuration and client links are unchanged. |
 | 2026-12-29 | SSH to the same server on TCP 22 through the proxy is explicitly allowed again: `vrbox.sh` emits a `self-ssh` route before the private/loopback reject rules in both the sing-box and xray configs, matching this host's global interface addresses, a literal `--server` IP and the detected IPv6 address, and sending them directly to the `internet` outbound (also when WARP is on). All other local and private destinations remain blocked, and the looping-camouflage guard is unchanged (a fallback on port 22 is not a loop). `--doctor` reports the covered addresses. |
 | 2026-12-28 | Every image moved to its newest stable release: xray `26.12.22`, sing-box `v1.14.11`, nginx `1.30.9`, haproxy `3.5.1` (the newest image published on Docker Hub; upstream 3.5.2 has no library image yet), certbot `v5.12.1`, and `qrcode[pil]==8.3.1` in the bot image (python `3.15.3-alpine` and python-telegram-bot `22.8` were already the newest). The opt-in hardened Docker socket proxy moved off the now-deprecated version tag to `tecnativa/docker-socket-proxy:3.4` pinned by its multi-arch index digest. All configuration formats and client links are unchanged. |
 | 2026-12-28 | `vrbox.sh` now refuses a `reality` / `shadowtls` camouflage target that resolves to this server on a proxy entry port (or to a loopback address on the listener), the same self-loop guard `vrboxlite.sh` already had: `build_config` rejects it, menu saves are refused with camouflage/SNI edits rolling back, and `--doctor` reports it and points at `--camouflage self`. `vrboxlite.sh`'s fallback sing-box version is `v1.14.11`. |

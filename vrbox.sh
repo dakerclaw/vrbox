@@ -99,7 +99,7 @@ MENU="Select an option:"
 # floating tag, so two servers installed on different days run the same code.
 # How to re-check (all of these need no credentials):
 #   xray      https://api.github.com/repos/XTLS/Xray-core/releases/latest
-#             (26.12.22 is the current stable tag per GitHub latest release)
+#             (26.12.31 is the current stable tag per GitHub latest release)
 #   sing-box  https://api.github.com/repos/SagerNet/sing-box/releases/latest
 #   nginx     https://nginx.org/en/download.html          (the "Stable version"
 #             line; the odd-numbered minor branch is mainline)
@@ -112,11 +112,11 @@ MENU="Select an option:"
 #             because tgbot.py targets python-telegram-bot 22.x (asyncio). 13.x
 #             vendors a six-based urllib3 that cannot even be imported on
 #             Python 3.12+.
-image[xray]="ghcr.io/xtls/xray-core:26.12.22"
-image[sing-box]="ghcr.io/sagernet/sing-box:v1.14.11"
+image[xray]="ghcr.io/xtls/xray-core:26.12.31"
+image[sing-box]="ghcr.io/sagernet/sing-box:v1.14.13"
 image[nginx]="nginx:1.30.9"
 image[certbot]="certbot/certbot:v5.12.1"
-image[haproxy]="haproxy:3.5.1"
+image[haproxy]="haproxy:3.5.2"
 image[python]="python:3.15.3-alpine"
 
 # Upstream project coordinates. The bot script and the update helper are pulled
